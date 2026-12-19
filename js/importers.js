@@ -13,9 +13,9 @@ export async function importFile(file, onStatus = () => {}) {
   if (name.endsWith('.epub')) res = await importEpub(buf, onStatus);
   else if (name.endsWith('.pdf')) res = await importPdf(buf, onStatus);
   else if (name.endsWith('.txt')) res = importTxt(new TextDecoder().decode(buf));
-  else throw new Error('Desteklenen biçimler: EPUB, PDF, TXT');
+  else throw new Error('Supported formats: EPUB, PDF, TXT');
   res.chapters = res.chapters.filter((c) => c.paragraphs.join('').trim().length > 0);
-  if (!res.chapters.length) throw new Error('Kitapta okunabilir metin bulunamadı (taranmış PDF olabilir).');
+  if (!res.chapters.length) throw new Error('No readable text found (it may be a scanned PDF).');
   if (!res.title) res.title = file.name.replace(/\.[^.]+$/, '');
   const allText = res.chapters.slice(0, 6).map((c) => c.paragraphs.join(' ')).join(' ');
   res.lang = normLang(res.lang) || detectLang(allText);
@@ -54,10 +54,10 @@ function byLocal(root, name) {
 }
 
 async function importEpub(buf, onStatus) {
-  onStatus('EPUB açılıyor…');
+  onStatus('Opening EPUB…');
   const zip = await openZip(buf);
   const container = await zip.readText('META-INF/container.xml');
-  if (!container) throw new Error('EPUB içinde container.xml yok');
+  if (!container) throw new Error('container.xml missing in EPUB');
   const rootfile = byLocal(parseXml(container), 'rootfile')[0];
   const opfPath = rootfile.getAttribute('full-path');
   const opf = parseXml(await zip.readText(opfPath));
@@ -127,7 +127,7 @@ async function importEpub(buf, onStatus) {
   for (let i = 0; i < spine.length; i++) {
     const item = spine[i];
     if (!/html|xml/.test(item.type)) continue;
-    onStatus(`Bölümler okunuyor ${i + 1}/${spine.length}`);
+    onStatus(`Reading chapters ${i + 1}/${spine.length}`);
     const html = await zip.readText(item.href);
     if (!html) continue;
     let doc = new DOMParser().parseFromString(html, 'application/xhtml+xml');
@@ -141,7 +141,7 @@ async function importEpub(buf, onStatus) {
       const h = byLocal(body, 'h1')[0] || byLocal(body, 'h2')[0] || byLocal(body, 'h3')[0];
       ctitle = h ? h.textContent.trim() : '';
     }
-    chapters.push({ title: ctitle || `Bölüm ${chapters.length + 1}`, paragraphs });
+    chapters.push({ title: ctitle || `Chapter ${chapters.length + 1}`, paragraphs });
   }
   // Çok kısa ardışık parçaları (başlık sayfası vb.) bir sonrakiyle birleştir
   const merged = [];
@@ -151,7 +151,7 @@ async function importEpub(buf, onStatus) {
     if (prev && prev._short) {
       prev.paragraphs.push(...c.paragraphs);
       prev._short = len < 150;
-      if (/^Bölüm \d+$/.test(prev.title) && !/^Bölüm \d+$/.test(c.title)) prev.title = c.title;
+      if (/^Chapter \d+$/.test(prev.title) && !/^Chapter \d+$/.test(c.title)) prev.title = c.title;
       continue;
     }
     merged.push({ ...c, _short: len < 150 });
@@ -205,7 +205,7 @@ async function loadPdfjs() {
 }
 
 async function importPdf(buf, onStatus) {
-  onStatus('PDF okuyucu yükleniyor…');
+  onStatus('Loading PDF reader…');
   const pdfjs = await loadPdfjs();
   const pdf = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
   let title = '', author = '', lang = '';
@@ -231,7 +231,7 @@ async function importPdf(buf, onStatus) {
   // Sayfa metinleri → satırlar
   const pages = [];
   for (let i = 1; i <= pdf.numPages; i++) {
-    if (i % 5 === 1) onStatus(`Sayfalar okunuyor ${i}/${pdf.numPages}`);
+    if (i % 5 === 1) onStatus(`Reading pages ${i}/${pdf.numPages}`);
     const page = await pdf.getPage(i);
     const tc = await page.getTextContent();
     pages.push(itemsToLines(tc.items));
@@ -263,10 +263,10 @@ async function importPdf(buf, onStatus) {
     });
     if (starts.length < 2) {
       starts = [];
-      for (let p = 0; p < pages.length; p += 15) starts.push({ page: p, title: `Kısım ${starts.length + 1} (s. ${p + 1})` });
+      for (let p = 0; p < pages.length; p += 15) starts.push({ page: p, title: `Part ${starts.length + 1} (p. ${p + 1})` });
     }
   }
-  if (starts[0].page > 0) starts.unshift({ page: 0, title: 'Başlangıç' });
+  if (starts[0].page > 0) starts.unshift({ page: 0, title: 'Beginning' });
 
   const chapters = [];
   for (let c = 0; c < starts.length; c++) {
@@ -331,7 +331,7 @@ function importTxt(text) {
   const paras = text.replace(/\r/g, '').split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const re = /^(chapter|bölüm|hoofdstuk|kapitel|chapitre|capítulo)\b.{0,40}$/i;
   const chapters = [];
-  let cur = { title: 'Başlangıç', paragraphs: [] };
+  let cur = { title: 'Beginning', paragraphs: [] };
   for (const p of paras) {
     if (re.test(p) && cur.paragraphs.length) { chapters.push(cur); cur = { title: p, paragraphs: [] }; }
     else if (re.test(p)) cur.title = p;
@@ -340,7 +340,7 @@ function importTxt(text) {
   chapters.push(cur);
   if (chapters.length === 1 && paras.length > 120) {
     const all = chapters[0].paragraphs; chapters.length = 0;
-    for (let i = 0; i < all.length; i += 80) chapters.push({ title: `Kısım ${chapters.length + 1}`, paragraphs: all.slice(i, i + 80) });
+    for (let i = 0; i < all.length; i += 80) chapters.push({ title: `Part ${chapters.length + 1}`, paragraphs: all.slice(i, i + 80) });
   }
   return { title: '', author: '', lang: '', cover: null, chapters, format: 'txt' };
 }

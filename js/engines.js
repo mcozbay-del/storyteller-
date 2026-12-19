@@ -56,9 +56,9 @@ const xmlEsc = (s) => s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', 
 async function httpError(res, service) {
   let msg = '';
   try { msg = (await res.text()).slice(0, 200); } catch {}
-  if (res.status === 401 || res.status === 403) return new Error(`${service}: API anahtarı geçersiz veya yetkisiz.`);
-  if (res.status === 429) return new Error(`${service}: kullanım limiti doldu, biraz sonra tekrar dene.`);
-  return new Error(`${service} hatası (${res.status}) ${msg}`);
+  if (res.status === 401 || res.status === 403) return new Error(`${service}: API key is invalid or not authorized.`);
+  if (res.status === 429) return new Error(`${service}: usage limit reached, try again later.`);
+  return new Error(`${service} error (${res.status}) ${msg}`);
 }
 
 /* ---------------- Ortak üslup talimatı (OpenAI / Gemini) ---------------- */
@@ -79,8 +79,8 @@ function waitVoices() {
 
 const system = {
   id: 'system',
-  name: 'iPhone sesi',
-  desc: 'Ücretsiz, internetsiz. Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler bölümünden "Geliştirilmiş/Premium" ses indirirsen daha doğal olur. Kilit ekranında çalışmaz.',
+  name: 'iPhone voice',
+  desc: 'Free and offline. Sounds more natural if you download an "Enhanced/Premium" voice under Settings › Accessibility › Spoken Content › Voices. Does not work on the lock screen.',
   lockScreen: false,
   multilingual: false,
   chunk: { maxChars: 1 },
@@ -128,8 +128,8 @@ const PIPER_FALLBACK = {
 let piperVoiceList;
 const piper = {
   id: 'piper',
-  name: 'Piper (telefonda)',
-  desc: 'Ücretsiz ve sınırsız. Ses telefonda üretilir; her ses ilk kullanımda bir kez indirilir (~20–70 MB). Kilit ekranında çalışır.',
+  name: 'Piper (on device)',
+  desc: 'Free and unlimited. Audio is generated on the phone; each voice is downloaded once on first use (~20–70 MB). Works on the lock screen.',
   lockScreen: true,
   multilingual: false,
   chunk: { maxChars: 1 },
@@ -149,7 +149,7 @@ const piper = {
   async synth(chunk, ctx) {
     const tts = await loadVits();
     const voiceId = chunk.dlg && ctx.voice.dlg ? ctx.voice.dlg : ctx.voice.main;
-    if (!voiceId) throw new Error('Piper için bu dilde ses seçilmedi (Ayarlar).');
+    if (!voiceId) throw new Error('No Piper voice selected for this language (Settings).');
     const wav = await tts.predict({ text: chunk.text, voiceId }, ctx.onDownload);
     return padWav(wav, chunk.pauseAfter);
   },
@@ -182,7 +182,7 @@ async function azureList(cfg) {
 const azure = {
   id: 'azure',
   name: 'Azure Neural',
-  desc: 'Çok doğal sesler, bazılarında duygu stilleri var. Ücretsiz F0 katmanı: ayda 0,5 milyon karakter (yaklaşık 1 roman). Limit dolunca ücret kesilmez, yavaşlar.',
+  desc: 'Very natural voices, some with emotion styles. Free F0 tier: 0.5 million characters per month (about one novel). When the limit is reached you are throttled, not charged.',
   lockScreen: true,
   multilingual: false,
   needs: ['key', 'region'],
@@ -201,7 +201,7 @@ const azure = {
   async synth(chunk, ctx) {
     const cfg = ctx.cfg;
     const voiceName = chunk.dlg && ctx.voice.dlg ? ctx.voice.dlg : ctx.voice.main;
-    if (!voiceName) throw new Error('Azure için ses seçilmedi (Ayarlar).');
+    if (!voiceName) throw new Error('No Azure voice selected (Settings).');
     let style = null;
     if (cfg.styles !== false) {
       try {
@@ -237,7 +237,7 @@ const OPENAI_VOICES = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova
 const openai = {
   id: 'openai',
   name: 'OpenAI',
-  desc: 'Ücretli. Üslup talimatıyla en "oyunculu" anlatımlardan biri. Tüm dilleri aynı sesle okur.',
+  desc: 'Paid. With style instructions it gives one of the most theatrical readings. Reads all languages with one voice.',
   lockScreen: true,
   multilingual: true,
   needs: ['key'],
@@ -263,7 +263,7 @@ const elevenVoiceCache = new Map();
 const eleven = {
   id: 'eleven',
   name: 'ElevenLabs',
-  desc: 'En duygulu seslerden. Ücretsiz planı çok kısıtlı, roman için genelde ücretli plan gerekir.',
+  desc: 'Among the most expressive voices. The free plan is very limited; a novel usually needs a paid plan.',
   lockScreen: true,
   multilingual: true,
   needs: ['key'],
@@ -282,7 +282,7 @@ const eleven = {
   async synth(chunk, ctx) {
     const cfg = ctx.cfg;
     const voice = (chunk.dlg && ctx.voice.dlg) || ctx.voice.main;
-    if (!voice) throw new Error('ElevenLabs için ses seçilmedi (Ayarlar).');
+    if (!voice) throw new Error('No ElevenLabs voice selected (Settings).');
     const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`, {
       method: 'POST',
       headers: { 'xi-api-key': cfg.key, 'Content-Type': 'application/json' },
@@ -305,7 +305,7 @@ const GEMINI_VOICES = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Oru
 const gemini = {
   id: 'gemini',
   name: 'Gemini TTS',
-  desc: 'Çok etkileyici, üslup talimatı alır. Ücretsiz katmanda günde ~10 istek: deneme için uygun, roman için değil.',
+  desc: 'Very expressive, follows style instructions. Free tier allows ~10 requests per day: fine for testing, not for a novel.',
   lockScreen: true,
   multilingual: true,
   needs: ['key'],
@@ -328,7 +328,7 @@ const gemini = {
     if (!res.ok) throw await httpError(res, 'Gemini');
     const j = await res.json();
     const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
-    if (!part) throw new Error('Gemini ses döndürmedi.');
+    if (!part) throw new Error('Gemini returned no audio.');
     const bytes = b64ToBytes(part.inlineData.data);
     const rate = Number((part.inlineData.mimeType || '').match(/rate=(\d+)/)?.[1] || 24000);
     const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.length / 2));

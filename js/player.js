@@ -236,7 +236,7 @@ export class Player extends EventTarget {
     console.warn(e);
     this.playing = false;
     this.emit('state');
-    if (e?.name === 'NotAllowedError') this.emit('error', 'Oynatmak için ▶︎ tuşuna dokun.');
+    if (e?.name === 'NotAllowedError') this.emit('error', 'Tap ▶︎ to play.');
   }
 
   async playCurrent() {
@@ -264,7 +264,7 @@ export class Player extends EventTarget {
       let err = this.lastError;
       try { await urlP; } catch (e) { err = e; }
       this.pause();
-      this.emit('error', err?.message || 'Ses üretilemedi');
+      this.emit('error', err?.message || 'Could not generate audio');
       return;
     }
     this.loadedIdx = this.idx;
@@ -295,7 +295,7 @@ export class Player extends EventTarget {
       try {
         if (c.scene) await sleep(c.pauseAfter);
         else await eng.speak(c, this.ctxFor(this.idx));
-      } catch (e) { this.pause(); this.emit('error', 'iPhone sesi hata verdi: ' + e.message); return; }
+      } catch (e) { this.pause(); this.emit('error', 'iPhone voice error: ' + e.message); return; }
       if (tok !== this.token || !this.playing) return;
       if (this.checkSleep()) return;
       this.idx++;

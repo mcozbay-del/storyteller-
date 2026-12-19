@@ -1,14 +1,14 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Kitaplık">
+  <meta name="apple-mobile-web-app-title" content="Storyteller">
   <meta name="theme-color" content="#14110f">
-  <title>Sesli Kitaplık</title>
+  <title>Storyteller</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" href="icons/icon-192.png">
@@ -18,37 +18,37 @@
   <!-- KÜTÜPHANE -->
   <section id="v-library" class="view">
     <header class="top">
-      <h1>Kitaplığım</h1>
+      <h1>My Library</h1>
       <div class="top-actions">
-        <button class="icon-btn" id="go-words" aria-label="Kelimeler">📖</button>
-        <button class="icon-btn" id="go-settings" aria-label="Ayarlar">⚙︎</button>
+        <button class="icon-btn" id="go-words" aria-label="Words">📖</button>
+        <button class="icon-btn" id="go-settings" aria-label="Settings">⚙︎</button>
       </div>
     </header>
     <div id="grid" class="grid"></div>
     <div id="empty" class="empty" hidden>
       <div class="empty-art">📚</div>
-      <p><b>Kitaplığın boş.</b></p>
-      <p>Sağ alttaki <b>+</b> ile EPUB, PDF veya TXT ekle. Kitaplar sadece bu telefonda saklanır.</p>
+      <p><b>Your library is empty.</b></p>
+      <p>Tap <b>+</b> at the bottom right to add an EPUB, PDF or TXT. Books are stored only on this phone.</p>
     </div>
-    <label class="fab" aria-label="Kitap ekle">
+    <label class="fab" aria-label="Add book">
       <span>+</span>
       <input type="file" id="file" accept=".epub,.pdf,.txt,application/epub+zip,application/pdf,text/plain" multiple hidden>
     </label>
     <div id="mini" class="mini" hidden>
       <img id="mini-cover" alt="">
       <div class="mini-text"><b id="mini-title"></b><span id="mini-ch"></span></div>
-      <button class="icon-btn big" id="mini-play" aria-label="Oynat">▶︎</button>
+      <button class="icon-btn big" id="mini-play" aria-label="Play">▶︎</button>
     </div>
   </section>
 
   <!-- OYNATICI -->
   <section id="v-player" class="view" hidden>
     <header class="top slim">
-      <button class="icon-btn" id="back" aria-label="Geri">‹</button>
+      <button class="icon-btn" id="back" aria-label="Back">‹</button>
       <div class="top-title"><b id="p-title"></b><span id="p-author"></span></div>
-      <button class="icon-btn" id="p-menu" aria-label="Menü">⋯</button>
+      <button class="icon-btn" id="p-menu" aria-label="Menu">⋯</button>
     </header>
-    <div id="waiting-bar" class="waiting-bar" hidden><span id="waiting-text">Ses hazırlanıyor…</span></div>
+    <div id="waiting-bar" class="waiting-bar" hidden><span id="waiting-text">Preparing audio…</span></div>
     <article id="reader" class="reader"></article>
     <footer class="player">
       <div class="pbar"><div id="pbar-fill"></div></div>
@@ -61,16 +61,16 @@
         <button class="chip" id="p-engine"></button>
       </div>
       <div class="controls">
-        <button class="ctl" id="c-chapters" aria-label="Bölümler">☰</button>
-        <button class="ctl" id="c-back" aria-label="30 sn geri"><span class="skip">↺</span><small>30</small></button>
-        <button class="ctl play" id="c-play" aria-label="Oynat">▶︎</button>
-        <button class="ctl" id="c-fwd" aria-label="30 sn ileri"><span class="skip">↻</span><small>30</small></button>
-        <button class="ctl" id="c-speed" aria-label="Hız">1×</button>
+        <button class="ctl" id="c-chapters" aria-label="Chapters">☰</button>
+        <button class="ctl" id="c-back" aria-label="Back 30 s"><span class="skip">↺</span><small>30</small></button>
+        <button class="ctl play" id="c-play" aria-label="Play">▶︎</button>
+        <button class="ctl" id="c-fwd" aria-label="Forward 30 s"><span class="skip">↻</span><small>30</small></button>
+        <button class="ctl" id="c-speed" aria-label="Speed">1×</button>
       </div>
       <div class="controls2">
-        <button class="chip" id="c-sleep">☾ Uyku</button>
-        <button class="chip" id="c-prepare">⬇︎ Bölümü hazırla</button>
-        <button class="chip" id="c-words">Aa Kelime modu</button>
+        <button class="chip" id="c-sleep">☾ Sleep</button>
+        <button class="chip" id="c-prepare">⬇︎ Prepare chapter</button>
+        <button class="chip" id="c-words">Aa Word mode</button>
       </div>
     </footer>
   </section>
@@ -78,9 +78,9 @@
   <!-- KELİMELER -->
   <section id="v-words" class="view" hidden>
     <header class="top slim">
-      <button class="icon-btn" data-back aria-label="Geri">‹</button>
-      <div class="top-title"><b>Kelime defteri</b><span id="w-count"></span></div>
-      <button class="icon-btn" id="w-export" aria-label="Dışa aktar">⇪</button>
+      <button class="icon-btn" data-back aria-label="Back">‹</button>
+      <div class="top-title"><b>Word list</b><span id="w-count"></span></div>
+      <button class="icon-btn" id="w-export" aria-label="Export">⇪</button>
     </header>
     <div class="pad">
       <select id="w-lang"></select>
@@ -91,8 +91,8 @@
   <!-- AYARLAR -->
   <section id="v-settings" class="view" hidden>
     <header class="top slim">
-      <button class="icon-btn" data-back aria-label="Geri">‹</button>
-      <div class="top-title"><b>Ayarlar</b></div>
+      <button class="icon-btn" data-back aria-label="Back">‹</button>
+      <div class="top-title"><b>Settings</b></div>
       <span class="icon-btn"></span>
     </header>
     <div class="pad" id="settings-body"></div>

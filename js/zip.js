@@ -17,7 +17,7 @@ export async function openZip(arrayBuffer) {
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
     if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('Geçerli bir ZIP/EPUB dosyası değil');
+  if (eocd < 0) throw new Error('Not a valid ZIP/EPUB file');
   const count = dv.getUint16(eocd + 10, true);
   let p = dv.getUint32(eocd + 16, true);
   const entries = new Map();
@@ -49,7 +49,7 @@ export async function openZip(arrayBuffer) {
     const data = buf.subarray(start, start + e.csize);
     if (e.method === 0) return data;
     if (e.method === 8) return inflateRaw(data);
-    throw new Error('Desteklenmeyen sıkıştırma: ' + e.method);
+    throw new Error('Unsupported compression: ' + e.method);
   }
 
   return {

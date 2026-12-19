@@ -9,7 +9,7 @@ export async function translate(text, from, to) {
   if (cache.has(key)) return cache.get(key);
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${from}|${to}`;
   const res = await fetch(url);
-  if (!res.ok) throw new Error('Çeviri servisine ulaşılamadı');
+  if (!res.ok) throw new Error('Could not reach the translation service');
   const j = await res.json();
   const main = (j.responseData?.translatedText || '').trim();
   const alts = [];
@@ -25,7 +25,7 @@ export async function translate(text, from, to) {
 
 export function externalLinks(word, from, to) {
   const w = encodeURIComponent(word);
-  const links = [{ name: 'Google Çeviri', url: `https://translate.google.com/?sl=${from}&tl=${to}&text=${w}` }];
+  const links = [{ name: 'Google Translate', url: `https://translate.google.com/?sl=${from}&tl=${to}&text=${w}` }];
   if (from === 'nl') {
     links.push({ name: 'Van Dale', url: `https://www.vandale.nl/gratis-woordenboek/nederlands/betekenis/${w}` });
     links.push({ name: 'Woorden.org', url: `https://www.woorden.org/woord/${w}` });
@@ -48,7 +48,7 @@ export async function allWords() {
 
 export function wordsToCsv(words) {
   const esc = (s) => `"${String(s || '').replace(/"/g, '""')}"`;
-  const rows = [['kelime', 'çeviri', 'dil', 'cümle', 'kitap', 'tarih']];
+  const rows = [['word', 'translation', 'language', 'sentence', 'book', 'date']];
   for (const w of words) rows.push([w.word, w.translation, w.lang, w.sentence, w.bookTitle, new Date(w.added).toLocaleDateString()]);
   return '\ufeff' + rows.map((r) => r.map(esc).join(';')).join('\n');
 }

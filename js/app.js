@@ -96,9 +96,9 @@ async function renderLibrary() {
         h('div', { class: 'meta' },
           h('div', { class: 'meta-text' },
             h('b', {}, b.title),
-            h('span', {}, b.author || (pct ? `%${pct}` : 'Yeni')),
+            h('span', {}, b.author || (pct ? `${pct}%` : 'New')),
           ),
-          h('button', { class: 'more', 'aria-label': 'Seçenekler', onclick: () => bookMenu(b) }, '⋯'),
+          h('button', { class: 'more', 'aria-label': 'Options', onclick: () => bookMenu(b) }, '⋯'),
         ),
       ),
     );
@@ -110,22 +110,22 @@ function bookMenu(b) {
   const langSel = h('select', { onchange: async (e) => {
     b.lang = e.target.value; await db.put('books', b);
     if (state.current?.id === b.id) { player.book.lang = b.lang; await player.applySettings(state.settings); renderReader(); }
-    toast(`Dil: ${fmtLang(b.lang)}`); renderLibrary();
+    toast(`Language: ${fmtLang(b.lang)}`); renderLibrary();
   } }, Object.entries(LANGS).map(([k, v]) => h('option', { value: k, selected: k === b.lang }, v)));
   openSheet(
     h('h3', {}, b.title),
-    h('label', { class: 'row' }, h('span', {}, 'Kitabın dili'), langSel),
+    h('label', { class: 'row' }, h('span', {}, 'Book language'), langSel),
     h('button', { class: 'sheet-btn', onclick: async () => {
       b.progress = null; await db.put('books', b);
       if (state.current?.id === b.id) { await player.gotoChapter(0, false); }
-      closeSheet(); renderLibrary(); toast('Baştan başlayacak');
-    } }, '↺ Baştan başla'),
+      closeSheet(); renderLibrary(); toast('Will start from the beginning');
+    } }, '↺ Start over'),
     h('button', { class: 'sheet-btn danger', onclick: async () => {
-      if (!confirm(`"${b.title}" silinsin mi? Bu işlem geri alınamaz.`)) return;
+      if (!confirm(`Delete "${b.title}"? This cannot be undone.`)) return;
       if (state.current?.id === b.id) { player.stop(); state.current = null; }
       await db.del('books', b.id); await db.del('content', b.id); await db.delPrefix('audio', b.id + '|');
-      closeSheet(); renderLibrary(); toast('Kitap silindi');
-    } }, '🗑 Kitabı sil'),
+      closeSheet(); renderLibrary(); toast('Book deleted');
+    } }, '🗑 Delete book'),
   );
 }
 
@@ -135,7 +135,7 @@ $('#file').addEventListener('change', async (e) => {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   for (const f of files) {
     try {
-      toast(`${f.name} ekleniyor…`, 0);
+      toast(`Adding ${f.name}…`, 0);
       const res = await importFile(f, (m) => toast(`${f.name}: ${m}`, 0));
       const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random())).replace(/\|/g, '');
       const chapterChars = res.chapters.map((c) => c.paragraphs.reduce((n, p) => n + p.length + 1, 0));
@@ -145,7 +145,7 @@ $('#file').addEventListener('change', async (e) => {
         added: Date.now(), chapterTitles: res.chapters.map((c) => c.title), chapterChars,
         totalChars: chapterChars.reduce((a, b) => a + b, 0), progress: null,
       });
-      toast(`✓ ${res.title} eklendi (${res.chapters.length} bölüm, ${fmtLang(res.lang)})`);
+      toast(`✓ Added ${res.title} (${res.chapters.length} chapters, ${fmtLang(res.lang)})`);
     } catch (err) {
       console.error(err);
       toast(`✗ ${f.name}: ${err.message}`, 6000);
@@ -172,7 +172,7 @@ async function openBook(id) {
   if (state.current?.id !== id) {
     const book = await db.get('books', id);
     const content = await db.get('content', id);
-    if (!book || !content) { toast('Kitap bulunamadı'); location.hash = '#/'; return; }
+    if (!book || !content) { toast('Book not found'); location.hash = '#/'; return; }
     state.current = book;
     await player.open(book, content, state.settings);
   }
@@ -189,15 +189,17 @@ function renderReader() {
   const r = $('#reader');
   const chap = player.content.chapters[player.ch];
   const frag = document.createDocumentFragment();
-  frag.append(h('h2', { class: 'ch-title' }, chap.title));
+  // Bölümün ilk paragrafı zaten başlıksa onu başlık olarak göster (iki kez yazma)
+  const titleInText = (chap.paragraphs[0] || '').trim() === chap.title.trim();
+  if (!titleInText) frag.append(h('h2', { class: 'ch-title' }, chap.title));
   let p = null, lastP = -1;
   player.sentences.forEach((s, i) => {
     if (s.scene) { frag.append(h('p', { class: 'scene' }, '✦ ✦ ✦')); lastP = s.p; p = null; return; }
-    if (s.p !== lastP || !p) { p = h('p'); frag.append(p); lastP = s.p; }
+    if (s.p !== lastP || !p) { p = s.p === 0 && titleInText ? h('h2', { class: 'ch-title' }) : h('p'); frag.append(p); lastP = s.p; }
     p.append(h('span', { class: 's' + (s.dlg ? ' dlg' : ''), 'data-i': i }, s.t), ' ');
   });
   if (player.ch + 1 < player.content.chapters.length) {
-    frag.append(h('button', { class: 'next-ch', onclick: () => player.gotoChapter(player.ch + 1) }, `Sonraki bölüm: ${player.content.chapters[player.ch + 1].title} ›`));
+    frag.append(h('button', { class: 'next-ch', onclick: () => player.gotoChapter(player.ch + 1) }, `Next chapter: ${player.content.chapters[player.ch + 1].title} ›`));
   }
   r.replaceChildren(frag);
   r.classList.toggle('word-mode', state.wordMode);
@@ -229,7 +231,7 @@ function updatePlayerUi() {
   playBtn.classList.toggle('busy', !!player.waiting);
   $('#p-chapter').textContent = `${player.ch + 1}/${player.content.chapters.length} · ${player.content.chapters[player.ch].title}`;
   const pct = player.progressPct();
-  $('#p-pct').textContent = `%${pct.toFixed(1)} okundu`;
+  $('#p-pct').textContent = `${pct.toFixed(1)}% read`;
   $('#pbar-fill').style.width = pct + '%';
   $('#c-speed').textContent = `${state.settings.speed || 1}×`;
   const eng = ENGINES[state.settings.engine || 'piper'];
@@ -242,29 +244,29 @@ function updatePlayerUi() {
 
 player.addEventListener('state', updatePlayerUi);
 player.addEventListener('chunk', () => { highlight(); updatePlayerUi(); });
-player.addEventListener('chapter', () => { if (!$('#v-player').hidden) renderReader(); updatePlayerUi(); $('#c-prepare').textContent = '⬇︎ Bölümü hazırla'; });
+player.addEventListener('chapter', () => { if (!$('#v-player').hidden) renderReader(); updatePlayerUi(); $('#c-prepare').textContent = '⬇︎ Prepare chapter'; });
 player.addEventListener('waiting', (e) => {
   $('#c-play').classList.toggle('busy', e.detail);
   $('#waiting-bar').hidden = !e.detail;
 });
 player.addEventListener('error', (e) => toast('⚠︎ ' + e.detail, 7000));
-player.addEventListener('finished', () => toast('📕 Kitap bitti!', 5000));
+player.addEventListener('finished', () => toast('📕 The end!', 5000));
 player.addEventListener('download', (e) => {
   const p = e.detail;
-  if (p?.total) $('#waiting-text').textContent = `Ses modeli indiriliyor (ilk sefer) %${Math.round((p.loaded / p.total) * 100)}`;
+  if (p?.total) $('#waiting-text').textContent = `Downloading voice model (first time) ${Math.round((p.loaded / p.total) * 100)}%`;
 });
 player.addEventListener('prepare', (e) => {
   const { done, total, finished } = e.detail;
   const b = $('#c-prepare');
-  if (finished) b.textContent = '✓ Bölüm hazır';
-  else if (done < total) b.textContent = `⬇︎ Hazırlanıyor ${done}/${total}`;
-  else b.textContent = '⬇︎ Bölümü hazırla';
+  if (finished) b.textContent = '✓ Chapter ready';
+  else if (done < total) b.textContent = `⬇︎ Preparing ${done}/${total}`;
+  else b.textContent = '⬇︎ Prepare chapter';
 });
 player.addEventListener('sleep', (e) => {
-  $('#c-sleep').textContent = e.detail === 'chapter' ? '☾ Bölüm sonu' : e.detail ? '☾ ' + Math.ceil((e.detail - Date.now()) / 60000) + ' dk' : '☾ Uyku';
+  $('#c-sleep').textContent = e.detail === 'chapter' ? '☾ End of chapter' : e.detail ? '☾ ' + Math.ceil((e.detail - Date.now()) / 60000) + ' min' : '☾ Sleep';
   if (e.detail === null) $('#c-sleep').classList.remove('on'); else $('#c-sleep').classList.add('on');
 });
-player.addEventListener('sleeptick', (e) => { $('#c-sleep').textContent = '☾ ' + Math.ceil(e.detail / 60000) + ' dk'; });
+player.addEventListener('sleeptick', (e) => { $('#c-sleep').textContent = '☾ ' + Math.ceil(e.detail / 60000) + ' min'; });
 
 $('#c-play').onclick = () => player.toggle();
 $('#c-back').onclick = () => player.seekSeconds(-30);
@@ -272,35 +274,35 @@ $('#c-fwd').onclick = () => player.seekSeconds(30);
 $('#p-engine').onclick = () => (location.hash = '#/settings');
 $('#c-prepare').onclick = () => {
   if (player.preparing) return;
-  toast('Bölüm arka planda hazırlanıyor. Bitince ekranı kilitlesen de kesintisiz çalar.', 4500);
+  toast('Preparing the chapter in the background. Once done, it plays without gaps even with the screen locked.', 4500);
   player.prepareChapter();
 };
 $('#c-words').onclick = () => {
   state.wordMode = !state.wordMode;
   $('#reader').classList.toggle('word-mode', state.wordMode);
   updatePlayerUi();
-  toast(state.wordMode ? 'Kelime modu açık: bir kelimeye dokun' : 'Kelime modu kapalı');
+  toast(state.wordMode ? 'Word mode on: tap a word' : 'Word mode off');
 };
 
 $('#c-speed').onclick = () => {
   const speeds = [0.75, 0.85, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
-  openSheet(h('h3', {}, 'Okuma hızı'), h('div', { class: 'pills' }, speeds.map((s) =>
+  openSheet(h('h3', {}, 'Reading speed'), h('div', { class: 'pills' }, speeds.map((s) =>
     h('button', { class: 'pill' + ((state.settings.speed || 1) === s ? ' on' : ''), onclick: async () => {
       state.settings.speed = s; await saveSettings(state.settings); player.setSpeed(s); closeSheet();
     } }, s + '×'))));
 };
 
 $('#c-sleep').onclick = () => {
-  const opts = [[0, 'Kapalı'], [10, '10 dk'], [15, '15 dk'], [30, '30 dk'], [45, '45 dk'], [60, '60 dk'], ['chapter', 'Bölüm sonunda']];
-  openSheet(h('h3', {}, 'Uyku zamanlayıcı'), h('div', { class: 'pills' }, opts.map(([v, l]) =>
-    h('button', { class: 'pill', onclick: () => { player.setSleep(v); closeSheet(); toast(v ? `Uyku: ${l}` : 'Uyku zamanlayıcı kapalı'); } }, l))));
+  const opts = [[0, 'Off'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '60 min'], ['chapter', 'End of chapter']];
+  openSheet(h('h3', {}, 'Sleep timer'), h('div', { class: 'pills' }, opts.map(([v, l]) =>
+    h('button', { class: 'pill', onclick: () => { player.setSleep(v); closeSheet(); toast(v ? `Sleep: ${l}` : 'Sleep timer off'); } }, l))));
 };
 
 $('#c-chapters').onclick = () => {
   const list = h('div', { class: 'chlist' }, player.content.chapters.map((c, i) =>
     h('button', { class: 'chitem' + (i === player.ch ? ' on' : ''), onclick: () => { closeSheet(); player.gotoChapter(i); } },
       h('span', { class: 'num' }, i + 1), h('span', {}, c.title))));
-  openSheet(h('h3', {}, 'Bölümler'), list);
+  openSheet(h('h3', {}, 'Chapters'), list);
   requestAnimationFrame(() => list.querySelector('.on')?.scrollIntoView({ block: 'center' }));
 };
 
@@ -321,7 +323,7 @@ $('#reader').addEventListener('click', (e) => {
   } else {
     openSheet(
       h('p', { class: 'quote' }, sentence),
-      h('button', { class: 'sheet-btn primary', onclick: () => { closeSheet(); player.jumpToSentence(i, true); } }, '▶︎ Buradan oku'),
+      h('button', { class: 'sheet-btn primary', onclick: () => { closeSheet(); player.jumpToSentence(i, true); } }, '▶︎ Read from here'),
       lang !== target ? sentenceTranslateBtn(sentence, lang, target) : null,
     );
   }
@@ -350,35 +352,35 @@ function wordAtPoint(x, y) {
 function sentenceTranslateBtn(sentence, lang, target) {
   const out = h('p', { class: 'trans' });
   const btn = h('button', { class: 'sheet-btn', onclick: async () => {
-    btn.disabled = true; out.textContent = 'Çevriliyor…';
+    btn.disabled = true; out.textContent = 'Translating…';
     try { out.textContent = (await translate(sentence, lang, target)).main || '—'; } catch (err) { out.textContent = err.message; }
-  } }, `Cümleyi çevir (${fmtLang(target)})`);
+  } }, `Translate sentence (${fmtLang(target)})`);
   return h('div', {}, btn, out);
 }
 
 async function wordSheet(word, sentence, sentIdx, lang, target) {
-  const trans = h('div', { class: 'trans big' }, 'Çevriliyor…');
+  const trans = h('div', { class: 'trans big' }, 'Translating…');
   const alts = h('div', { class: 'alts' });
   let translation = '';
   const saved = await db.get('words', wordId(lang, word));
   const saveBtn = h('button', { class: 'sheet-btn primary', onclick: async () => {
     await saveWord({ word, lang, translation, sentence, bookId: player.book.id, bookTitle: player.book.title });
-    saveBtn.textContent = '✓ Kaydedildi'; saveBtn.disabled = true;
-  } }, saved ? '✓ Zaten kayıtlı (tekrar kaydet)' : '＋ Kelime defterine kaydet');
+    saveBtn.textContent = '✓ Saved'; saveBtn.disabled = true;
+  } }, saved ? '✓ Already saved (save again)' : '＋ Save to word list');
   openSheet(
     h('div', { class: 'wordhead' }, h('b', {}, word), h('small', {}, fmtLang(lang))),
     trans, alts,
     h('p', { class: 'quote small' }, sentence),
     saveBtn,
     h('div', { class: 'links' }, externalLinks(word, lang, target).map((l) => h('a', { href: l.url, target: '_blank', rel: 'noopener' }, l.name))),
-    h('button', { class: 'sheet-btn', onclick: () => { closeSheet(); player.jumpToSentence(sentIdx, true); } }, '▶︎ Bu cümleden oku'),
+    h('button', { class: 'sheet-btn', onclick: () => { closeSheet(); player.jumpToSentence(sentIdx, true); } }, '▶︎ Read from this sentence'),
   );
-  if (lang === target) { trans.textContent = 'Çeviri dili kitabın diliyle aynı (Ayarlar › Kelime modu).'; trans.classList.remove('big'); return; }
+  if (lang === target) { trans.textContent = 'Translation language is the same as the book (Settings › Word mode).'; trans.classList.remove('big'); return; }
   try {
     const r = await translate(word.toLowerCase(), lang, target);
     translation = r.main;
     trans.textContent = r.main || '—';
-    alts.textContent = r.alts.length ? 'Diğer: ' + r.alts.join(', ') : '';
+    alts.textContent = r.alts.length ? 'Also: ' + r.alts.join(', ') : '';
   } catch (err) { trans.textContent = err.message; }
 }
 
@@ -388,13 +390,13 @@ async function renderWords() {
   const langs = [...new Set(words.map((w) => w.lang))];
   const sel = $('#w-lang');
   const cur = sel.value || 'all';
-  sel.replaceChildren(h('option', { value: 'all' }, 'Tüm diller'), ...langs.map((l) => h('option', { value: l, selected: l === cur }, fmtLang(l))));
+  sel.replaceChildren(h('option', { value: 'all' }, 'All languages'), ...langs.map((l) => h('option', { value: l, selected: l === cur }, fmtLang(l))));
   sel.onchange = renderWords;
   const list = words.filter((w) => sel.value === 'all' || w.lang === sel.value);
-  $('#w-count').textContent = `${list.length} kelime`;
+  $('#w-count').textContent = `${list.length} words`;
   const box = $('#w-list');
   box.replaceChildren();
-  if (!list.length) box.append(h('p', { class: 'muted' }, 'Henüz kelime yok. Oynatıcıda "Aa Kelime modu"nu açıp bir kelimeye dokun.'));
+  if (!list.length) box.append(h('p', { class: 'muted' }, 'No words yet. Turn on "Aa Word mode" in the player and tap a word.'));
   for (const w of list) {
     box.append(h('div', { class: 'witem' },
       h('div', { class: 'wtop' }, h('b', {}, w.word), h('span', {}, w.translation || ''),
@@ -405,9 +407,9 @@ async function renderWords() {
   }
   $('#w-export').onclick = async () => {
     const blob = new Blob([wordsToCsv(list)], { type: 'text/csv' });
-    const file = new File([blob], 'kelimeler.csv', { type: 'text/csv' });
-    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Kelimeler' }); return; } catch {} }
-    const a = h('a', { href: URL.createObjectURL(blob), download: 'kelimeler.csv' }); a.click();
+    const file = new File([blob], 'words.csv', { type: 'text/csv' });
+    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file], title: 'Words' }); return; } catch {} }
+    const a = h('a', { href: URL.createObjectURL(blob), download: 'words.csv' }); a.click();
   };
 }
 
@@ -439,8 +441,8 @@ async function renderSettings() {
     return h('button', { class: 'engine' + (id === engId ? ' on' : ''), onclick: async () => { s.engine = id; await save(); renderSettings(); } },
       h('div', { class: 'ehead' }, h('b', {}, e.name),
         h('span', { class: 'badges' },
-          e.lockScreen ? h('i', { class: 'ok' }, '🔒 kilit ekranı') : h('i', { class: 'warn' }, 'kilit ekranında durur'),
-          id === 'piper' || id === 'system' ? h('i', { class: 'ok' }, 'ücretsiz') : id === 'azure' ? h('i', { class: 'ok' }, 'ücretsiz katman') : h('i', {}, 'anahtar gerekli'))),
+          e.lockScreen ? h('i', { class: 'ok' }, '🔒 lock screen') : h('i', { class: 'warn' }, 'stops when locked'),
+          id === 'piper' || id === 'system' ? h('i', { class: 'ok' }, 'free') : id === 'azure' ? h('i', { class: 'ok' }, 'free tier') : h('i', {}, 'key needed'))),
       h('small', {}, e.desc));
   }));
 
@@ -454,24 +456,24 @@ async function renderSettings() {
         onchange: async (e) => { cfg[key] = e.target.value.trim(); await save(); renderSettings(); } }));
   if (engId === 'azure') {
     cfgBox.append(
-      field('Azure Speech anahtarı', 'key', 'password'),
-      field('Bölge (region)', 'region', 'text', 'westeurope'),
-      h('label', { class: 'row' }, h('span', {}, 'Duygu stilleri (destekleyen seslerde 🎭)'),
+      field('Azure Speech key', 'key', 'password'),
+      field('Region', 'region', 'text', 'westeurope'),
+      h('label', { class: 'row' }, h('span', {}, 'Emotion styles (voices marked 🎭)'),
         h('input', { type: 'checkbox', checked: cfg.styles !== false, onchange: async (e) => { cfg.styles = e.target.checked; await save(); } })),
-      h('small', { class: 'muted' }, 'Azure portalında ücretsiz (F0) "Speech" kaynağı oluştur; anahtarı ve bölgeyi buraya yaz. README’de adım adım anlatılıyor.'),
+      h('small', { class: 'muted' }, 'Create a free (F0) "Speech" resource in the Azure portal and enter its key and region here. Step-by-step guide in the README.'),
     );
   } else if (engId === 'openai') {
-    cfgBox.append(field('OpenAI API anahtarı', 'key', 'password'), field('Model', 'model', 'text', 'gpt-4o-mini-tts'), toneField(cfg, save));
+    cfgBox.append(field('OpenAI API key', 'key', 'password'), field('Model', 'model', 'text', 'gpt-4o-mini-tts'), toneField(cfg, save));
   } else if (engId === 'eleven') {
-    cfgBox.append(field('ElevenLabs API anahtarı', 'key', 'password'), field('Model', 'model', 'text', 'eleven_multilingual_v2'));
+    cfgBox.append(field('ElevenLabs API key', 'key', 'password'), field('Model', 'model', 'text', 'eleven_multilingual_v2'));
   } else if (engId === 'gemini') {
-    cfgBox.append(field('Gemini API anahtarı (AI Studio)', 'key', 'password'), field('Model', 'model', 'text', 'gemini-3.8-flash-tts'), toneField(cfg, save));
+    cfgBox.append(field('Gemini API key (AI Studio)', 'key', 'password'), field('Model', 'model', 'text', 'gemini-3.8-flash-tts'), toneField(cfg, save));
   } else if (engId === 'piper') {
-    cfgBox.append(h('small', { class: 'muted' }, 'Sesler Hugging Face’ten bir kez indirilir ve telefonda kalır. İlk okumada birkaç saniye bekleme olabilir.'));
+    cfgBox.append(h('small', { class: 'muted' }, 'Voices are downloaded once from Hugging Face and stay on the phone. The first read may take a few seconds.'));
   } else if (engId === 'system') {
-    cfgBox.append(h('small', { class: 'muted' }, 'Daha iyi ses için: iPhone Ayarlar › Erişilebilirlik › Seslendirilen İçerik › Sesler › dili seç › "Geliştirilmiş" veya "Premium" sesi indir. Listede ★ ile görünür.'));
+    cfgBox.append(h('small', { class: 'muted' }, 'For a better voice: iPhone Settings › Accessibility › Spoken Content › Voices › pick the language › download an "Enhanced" or "Premium" voice. It shows with ★ in the list.'));
   }
-  if (eng.needs?.length) cfgBox.append(h('small', { class: 'muted' }, '🔐 Anahtar sadece bu telefonda saklanır ve doğrudan ilgili servise gönderilir.'));
+  if (eng.needs?.length) cfgBox.append(h('small', { class: 'muted' }, '🔐 The key is stored only on this phone and sent directly to that service.'));
 
   // Ses seçimi
   const langSel = h('select', { onchange: (e) => { settingsLang = e.target.value; renderSettings(); } },
@@ -480,15 +482,15 @@ async function renderSettings() {
   s.voices = s.voices || {};
   s.voices[engId] = s.voices[engId] || {};
   const pref = s.voices[engId][vkey] = s.voices[engId][vkey] || {};
-  const mainSel = h('select', { disabled: true }, h('option', {}, 'Yükleniyor…'));
-  const dlgSel = h('select', { disabled: true }, h('option', {}, 'Yükleniyor…'));
+  const mainSel = h('select', { disabled: true }, h('option', {}, 'Loading…'));
+  const dlgSel = h('select', { disabled: true }, h('option', {}, 'Loading…'));
   const voiceMsg = h('small', { class: 'muted' });
-  const testBtn = h('button', { class: 'sheet-btn primary', onclick: () => testVoice(engId, settingsLang, testBtn) }, '▶︎ Sesi dene');
+  const testBtn = h('button', { class: 'sheet-btn primary', onclick: () => testVoice(engId, settingsLang, testBtn) }, '▶︎ Test voice');
   const voiceBox = h('div', { class: 'card-box' },
-    eng.multilingual ? h('small', { class: 'muted' }, 'Bu motor tüm dilleri aynı sesle okur. Deneme cümlesinin dili:') : h('small', { class: 'muted' }, 'Ses tercihleri dile göre kaydedilir. Dil:'),
+    eng.multilingual ? h('small', { class: 'muted' }, 'This engine reads every language with the same voice. Test sentence language:') : h('small', { class: 'muted' }, 'Voice choices are saved per language. Language:'),
     langSel,
-    h('label', { class: 'field' }, h('span', {}, 'Anlatıcı sesi'), mainSel),
-    engId === 'gemini' ? null : h('label', { class: 'field' }, h('span', {}, 'Diyalog sesi (karakterler)'), dlgSel),
+    h('label', { class: 'field' }, h('span', {}, 'Narrator voice'), mainSel),
+    engId === 'gemini' ? null : h('label', { class: 'field' }, h('span', {}, 'Dialogue voice (characters)'), dlgSel),
     voiceMsg, testBtn);
 
   // Diğer
@@ -496,36 +498,36 @@ async function renderSettings() {
     Object.entries(LANGS).map(([k, v]) => h('option', { value: k, selected: k === (s.targetLang || 'tr') }, v)));
   const storageInfo = h('small', { class: 'muted' }, '…');
   navigator.storage?.estimate?.().then((est) => {
-    storageInfo.textContent = `Kullanılan alan: ${(est.usage / 1048576).toFixed(0)} MB`;
+    storageInfo.textContent = `Storage used: ${(est.usage / 1048576).toFixed(0)} MB`;
   }).catch(() => {});
 
   body.replaceChildren(
-    h('h3', {}, 'Ses motoru'), engineList,
-    h('h3', {}, eng.name + ' ayarları'), cfgBox,
-    h('h3', {}, 'Ses seçimi'), voiceBox,
-    h('h3', {}, 'Kelime modu'),
-    h('div', { class: 'card-box' }, h('label', { class: 'field' }, h('span', {}, 'Çeviri dili'), targetSel)),
-    h('h3', {}, 'Depolama'),
+    h('h3', {}, 'Voice engine'), engineList,
+    h('h3', {}, eng.name + ' settings'), cfgBox,
+    h('h3', {}, 'Voice'), voiceBox,
+    h('h3', {}, 'Word mode'),
+    h('div', { class: 'card-box' }, h('label', { class: 'field' }, h('span', {}, 'Translate to'), targetSel)),
+    h('h3', {}, 'Storage'),
     h('div', { class: 'card-box' }, storageInfo,
-      h('button', { class: 'sheet-btn', onclick: async () => { await db.clear('audio'); toast('Ses önbelleği temizlendi'); renderSettings(); } }, 'Ses önbelleğini temizle'),
+      h('button', { class: 'sheet-btn', onclick: async () => { await db.clear('audio'); toast('Audio cache cleared'); renderSettings(); } }, 'Clear audio cache'),
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
-        try { const t = await loadVits(); await t.flush(); toast('İndirilen Piper sesleri silindi'); } catch (e) { toast(e.message); }
-      } }, 'İndirilen Piper seslerini sil') : null),
-    h('p', { class: 'muted center' }, 'Sesli Kitaplık v1 · kitaplar ve anahtarlar sadece bu cihazda'),
+        try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
+      } }, 'Delete downloaded Piper voices') : null),
+    h('p', { class: 'muted center' }, 'Storyteller v1 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
   try {
     const voices = await eng.voices(settingsLang, cfg);
     if (!voices.length) {
-      voiceMsg.textContent = eng.needs?.length && !cfg.key ? 'Önce API anahtarını gir.' : 'Bu dil için ses bulunamadı.';
+      voiceMsg.textContent = eng.needs?.length && !cfg.key ? 'Enter the API key first.' : 'No voices found for this language.';
       mainSel.replaceChildren(h('option', {}, '—'));
       dlgSel.replaceChildren(h('option', {}, '—'));
       return;
     }
     mainSel.replaceChildren(...voices.map((v) => h('option', { value: v.id, selected: v.id === pref.main }, v.name)));
     if (!pref.main) mainSel.selectedIndex = Math.max(0, voices.findIndex((v) => /medium/.test(v.id)));
-    dlgSel.replaceChildren(h('option', { value: '' }, 'Anlatıcıyla aynı'), ...voices.map((v) => h('option', { value: v.id, selected: v.id === pref.dlg }, v.name)));
+    dlgSel.replaceChildren(h('option', { value: '' }, 'Same as narrator'), ...voices.map((v) => h('option', { value: v.id, selected: v.id === pref.dlg }, v.name)));
     mainSel.disabled = dlgSel.disabled = false;
     mainSel.onchange = async () => { pref.main = mainSel.value; await save(); };
     dlgSel.onchange = async () => { pref.dlg = dlgSel.value || undefined; await save(); };
@@ -536,7 +538,7 @@ async function renderSettings() {
 }
 
 function toneField(cfg, save) {
-  return h('label', { class: 'field' }, h('span', {}, 'Anlatım üslubu (talimat)'),
+  return h('label', { class: 'field' }, h('span', {}, 'Narration style (instructions)'),
     h('textarea', { rows: 4, onchange: async (e) => { cfg.tone = e.target.value.trim(); await save(); } }, cfg.tone || DEFAULT_TONE));
 }
 
@@ -546,11 +548,11 @@ async function testVoice(engId, lang, btn) {
   const s = state.settings;
   const voice = { ...voicePrefs(s, engId, lang) };
   const text = SAMPLES[lang] || SAMPLES.en;
-  btn.disabled = true; btn.textContent = 'Hazırlanıyor…';
+  btn.disabled = true; btn.textContent = 'Preparing…';
   try {
     if (!voice.main) { const v = await eng.voices(lang, s[engId] || {}); voice.main = v[0]?.id; }
     const ctx = { cfg: s[engId] || {}, voice, lang, speed: s.speed || 1,
-      onDownload: (p) => { if (p?.total) btn.textContent = `Ses indiriliyor %${Math.round((p.loaded / p.total) * 100)}`; } };
+      onDownload: (p) => { if (p?.total) btn.textContent = `Downloading voice ${Math.round((p.loaded / p.total) * 100)}%`; } };
     const chunk = { text, dlg: false, pauseAfter: 0 };
     if (eng.speak) { speechSynthesis.cancel(); await eng.speak(chunk, ctx); }
     else {
@@ -559,7 +561,7 @@ async function testVoice(engId, lang, btn) {
       await testAudio.play();
     }
   } catch (err) { toast('⚠︎ ' + err.message, 6000); }
-  btn.disabled = false; btn.textContent = '▶︎ Sesi dene';
+  btn.disabled = false; btn.textContent = '▶︎ Test voice';
 }
 
 /* ================= Başlangıç ================= */
