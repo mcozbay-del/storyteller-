@@ -77,10 +77,24 @@ function waitVoices() {
   });
 }
 
+let activeUtterance = null; // iOS: referans tutulmazsa onend hiç gelmeyebilir
+
+/** iOS konuşmayı yalnızca dokunma anında başlatır: bunu tıklama içinde, await'ten ÖNCE çağır. */
+export function primeSpeech() {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.resume();
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0.01;
+    speechSynthesis.speak(u);
+    speechSynthesis.getVoices();
+  } catch {}
+}
+
 const system = {
   id: 'system',
   name: 'iPhone voice',
-  desc: 'Free and offline. Sounds more natural if you download an "Enhanced/Premium" voice under Settings › Accessibility › Spoken Content › Voices. Does not work on the lock screen.',
+  desc: 'Free and offline. Silent mode (ring switch) mutes it. Sounds more natural with an "Enhanced/Premium" voice from Settings › Accessibility › Spoken Content › Voices. Stops on the lock screen.',
   lockScreen: false,
   multilingual: false,
   chunk: { maxChars: 1 },
@@ -88,21 +102,34 @@ const system = {
     if (!('speechSynthesis' in window)) return [];
     const all = await waitVoices();
     return all
-      .filter((v) => v.lang.toLowerCase().startsWith(lang))
-      .map((v) => ({ id: v.voiceURI, name: `${v.name}${/enhanced|premium|geliştirilmiş/i.test(v.name + v.voiceURI) ? ' ★' : ''}` }));
+      .filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith(lang))
+      .map((v) => ({ id: v.voiceURI, name: `${v.name}${/enhanced|premium|geliştirilmiş|verbeterd|erweitert/i.test(v.name + v.voiceURI) ? ' ★' : ''}` }));
   },
-  /** Konuşur; bitince resolve. cancel() ile kesilebilir. */
-  async speak(chunk, ctx) {
-    const all = await waitVoices();
+  /** Konuşur; bitince resolve. */
+  speak(chunk, ctx) {
     return new Promise((resolve, reject) => {
+      const all = speechSynthesis.getVoices();
       const u = new SpeechSynthesisUtterance(chunk.text);
       const vid = chunk.dlg && ctx.voice.dlg ? ctx.voice.dlg : ctx.voice.main;
-      const voice = all.find((v) => v.voiceURI === vid) || all.find((v) => v.lang.toLowerCase().startsWith(ctx.lang));
+      const voice = all.find((v) => v.voiceURI === vid) || all.find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(ctx.lang));
       if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = ctx.lang;
-      u.rate = Math.min(2, ctx.speed * (chunk.excl ? 1.05 : 1));
+      u.rate = Math.min(2, Math.max(0.5, ctx.speed * (chunk.excl ? 1.05 : 1)));
       u.pitch = chunk.dlg && !ctx.voice.dlg ? 1.08 : 1;
-      u.onend = () => resolve();
-      u.onerror = (e) => (e.error === 'interrupted' || e.error === 'canceled' ? resolve() : reject(new Error(e.error)));
+      let started = false, done = false;
+      const finish = (err) => {
+        if (done) return; done = true; clearTimeout(watchdog);
+        if (activeUtterance === u) activeUtterance = null;
+        err ? reject(err) : resolve();
+      };
+      u.onstart = () => { started = true; };
+      u.onend = () => finish();
+      u.onerror = (e) => (e.error === 'interrupted' || e.error === 'canceled' ? finish() : finish(new Error(e.error)));
+      // iOS bazen hiç başlamaz ve hiçbir olay göndermez: takılı kalmamak için bekçi
+      const watchdog = setTimeout(() => {
+        if (!started) { speechSynthesis.cancel(); finish(new Error('The iPhone voice did not start. Turn off silent mode, then tap ▶︎ again.')); }
+      }, 6000);
+      activeUtterance = u;
+      speechSynthesis.resume();
       speechSynthesis.speak(u);
     });
   },
@@ -168,13 +195,32 @@ const AZ_STYLES = {
   dialogueExcl: ['excited', 'shouting', 'cheerful'],
   question: ['chat'],
 };
-async function azureList(cfg) {
-  const key = `${cfg.region}|${cfg.key}`;
-  if (!azureVoiceCache.has(key)) {
-    const res = await fetch(`https://${cfg.region}.tts.speech.microsoft.com/cognitiveservices/voices/list`, {
-      headers: { 'Ocp-Apim-Subscription-Key': cfg.key },
+/** "West Europe", "westeurope ", ya da endpoint URL'si → "westeurope" */
+export function azureRegion(r) {
+  let x = String(r || '').trim().toLowerCase();
+  const m = x.match(/https?:\/\/([a-z0-9]+)\./);
+  if (m) x = m[1];
+  return x.replace(/[^a-z0-9]/g, '');
+}
+async function azureFetch(cfg, path, init = {}) {
+  const region = azureRegion(cfg.region);
+  const key = String(cfg.key || '').trim();
+  let res;
+  try {
+    res = await fetch(`https://${region}.tts.speech.microsoft.com${path}`, {
+      ...init, headers: { 'Ocp-Apim-Subscription-Key': key, ...(init.headers || {}) },
     });
-    if (!res.ok) throw await httpError(res, 'Azure');
+  } catch {
+    throw new Error(`Can't reach Azure for region "${region}". Check the region spelling (e.g. westeurope) and your internet connection.`);
+  }
+  if (res.status === 401 || res.status === 403) throw new Error(`Azure rejected the key. Use KEY 1 from your Speech resource, and make sure region "${region}" matches the resource's Location.`);
+  if (!res.ok) throw await httpError(res, 'Azure');
+  return res;
+}
+async function azureList(cfg) {
+  const key = `${azureRegion(cfg.region)}|${String(cfg.key).trim()}`;
+  if (!azureVoiceCache.has(key)) {
+    const res = await azureFetch(cfg, '/cognitiveservices/voices/list');
     azureVoiceCache.set(key, await res.json());
   }
   return azureVoiceCache.get(key);
@@ -190,12 +236,12 @@ const azure = {
   concurrency: 2,
   async voices(lang, cfg) {
     if (!cfg?.key || !cfg?.region) return [];
-    const list = await azureList(cfg);
+    const list = await azureList(cfg); // hata mesajı ayarlarda gösterilir
     return list
       .filter((v) => v.Locale.toLowerCase().startsWith(lang))
       .map((v) => ({
         id: v.ShortName,
-        name: `${v.LocalName || v.DisplayName} · ${v.Locale} · ${v.Gender === 'Female' ? 'K' : 'E'}${v.StyleList?.length ? ' · 🎭' : ''}`,
+        name: `${v.LocalName || v.DisplayName} · ${v.Locale} · ${v.Gender === 'Female' ? 'F' : 'M'}${v.StyleList?.length ? ' · 🎭' : ''}`,
       }));
   },
   async synth(chunk, ctx) {
@@ -218,16 +264,11 @@ const azure = {
     let inner = `<prosody rate="${rate}">${body}</prosody>`;
     if (style) inner = `<mstts:express-as style="${style}">${inner}</mstts:express-as>`;
     const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${locale}"><voice name="${voiceName}">${inner}<break time="${chunk.pauseAfter || 0}ms"/></voice></speak>`;
-    const res = await fetch(`https://${cfg.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+    const res = await azureFetch(cfg, '/cognitiveservices/v1', {
       method: 'POST',
-      headers: {
-        'Ocp-Apim-Subscription-Key': cfg.key,
-        'Content-Type': 'application/ssml+xml',
-        'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3',
-      },
+      headers: { 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3' },
       body: ssml,
     });
-    if (!res.ok) throw await httpError(res, 'Azure');
     return new Blob([await res.arrayBuffer()], { type: 'audio/mpeg' });
   },
 };

@@ -1,6 +1,6 @@
 // Medya oynatıcı: parça kuyruğu, önceden üretim, kilit ekranı (Media Session), ±30 sn, hız, uyku zamanlayıcı.
 import { db } from './db.js';
-import { ENGINES, voicePrefs, engineSignature, silentWav } from './engines.js';
+import { ENGINES, voicePrefs, engineSignature, silentWav, primeSpeech } from './engines.js';
 import { buildModel, makeChunks, chunkIndexForSentence, estimateSeconds } from './text.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -196,7 +196,7 @@ export class Player extends EventTarget {
   /* ---------- Oynatma ---------- */
   play() {
     if (!this.book) return;
-    if (this.engine.id === 'system') { this.playing = true; this.emit('state'); this.updateSession(); this.playSystem(); return; }
+    if (this.engine.id === 'system') { primeSpeech(); this.playing = true; this.emit('state'); this.updateSession(); this.playSystem(); return; }
     // iOS: dokunma anında ses öğesini "aç"
     if (!this.unlocked) {
       this.audio.src = this.silenceUrl;

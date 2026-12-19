@@ -1,5 +1,5 @@
 // Uygulama kabuğunu önbelleğe alır (çevrimdışı açılış). Kitaplar IndexedDB'de, API çağrıları hiç önbelleğe alınmaz.
-const VERSION = 'v1.1.0';
+const VERSION = 'v1.2.0';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/db.js', 'js/zip.js', 'js/text.js',
   'js/importers.js', 'js/engines.js', 'js/player.js', 'js/dict.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'];

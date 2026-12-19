@@ -1,7 +1,7 @@
 import { db, getSettings, saveSettings } from './db.js';
 import { importFile } from './importers.js';
 import { Player } from './player.js';
-import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits } from './engines.js';
+import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, primeSpeech } from './engines.js';
 import { LANGS } from './text.js';
 import { translate, externalLinks, saveWord, allWords, wordsToCsv, wordId } from './dict.js';
 
@@ -520,7 +520,10 @@ async function renderSettings() {
   try {
     const voices = await eng.voices(settingsLang, cfg);
     if (!voices.length) {
-      voiceMsg.textContent = eng.needs?.length && !cfg.key ? 'Enter the API key first.' : 'No voices found for this language.';
+      voiceMsg.textContent = eng.needs?.length && !cfg.key ? 'Enter the API key first.'
+        : engId === 'azure' && !cfg.region ? 'Enter the region first (e.g. westeurope).'
+        : engId === 'system' ? 'No iPhone voice for this language. Download one in iPhone Settings › Accessibility › Spoken Content › Voices.'
+        : 'No voices found for this language.';
       mainSel.replaceChildren(h('option', {}, '—'));
       dlgSel.replaceChildren(h('option', {}, '—'));
       return;
@@ -534,6 +537,9 @@ async function renderSettings() {
     if (!pref.main) { pref.main = mainSel.value; await saveSettings(s); }
   } catch (err) {
     voiceMsg.textContent = '⚠︎ ' + err.message;
+    voiceMsg.style.color = '#ff9a8a';
+    mainSel.replaceChildren(h('option', {}, '—'));
+    dlgSel.replaceChildren(h('option', {}, '—'));
   }
 }
 
@@ -548,6 +554,7 @@ async function testVoice(engId, lang, btn) {
   const s = state.settings;
   const voice = { ...voicePrefs(s, engId, lang) };
   const text = SAMPLES[lang] || SAMPLES.en;
+  if (engId === 'system') primeSpeech(); // dokunma anında, beklemeden önce
   btn.disabled = true; btn.textContent = 'Preparing…';
   try {
     if (!voice.main) { const v = await eng.voices(lang, s[engId] || {}); voice.main = v[0]?.id; }
