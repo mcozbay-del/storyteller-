@@ -1,2 +1,2 @@
-# storyteller-
+# storyteller
 Read your ebook
