@@ -1,0 +1,434 @@
+// Medya oynatıcı: parça kuyruğu, önceden üretim, kilit ekranı (Media Session), ±30 sn, hız, uyku zamanlayıcı.
+import { db } from './db.js';
+import { ENGINES, voicePrefs, engineSignature, silentWav } from './engines.js';
+import { buildModel, makeChunks, chunkIndexForSentence, estimateSeconds } from './text.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export class Player extends EventTarget {
+  constructor() {
+    super();
+    this.audio = new Audio();
+    this.audio.preload = 'auto';
+    this.audio.setAttribute('playsinline', '');
+    this.silenceUrl = URL.createObjectURL(silentWav(500));
+    this.playing = false;
+    this.token = 0;
+    this.urls = new Map();     // i -> Promise<url>
+    this.blobJobs = new Map(); // i -> Promise<Blob>
+    this.durations = new Map();
+    this.inflight = 0;
+    this.loadedIdx = -1;
+    this.sleepAt = null;       // zaman damgası veya 'chapter'
+    this.audio.addEventListener('ended', () => this.onEnded());
+    this.audio.addEventListener('loadedmetadata', () => {
+      if (this.loadedIdx >= 0 && isFinite(this.audio.duration)) this.durations.set(this.loadedIdx, this.audio.duration);
+    });
+    this.ownPauses = 0;
+    this.audio.addEventListener('pause', () => {
+      if (this.ownPauses > 0) { this.ownPauses--; return; }
+      // Kulaklık çıkarılınca veya Siri/arama kesince sistem duraklatır
+      if (this.playing && !this.waiting && !this.audio.ended && this.engine?.id !== 'system') {
+        this.playing = false; this.token++; this.emit('state'); this.updateSession();
+      }
+    });
+    setInterval(() => this.checkSleep(), 1000);
+    this.setupMediaSession();
+  }
+
+  emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
+
+  /* ---------- Kitap / bölüm yükleme ---------- */
+  async open(book, content, settings) {
+    this.stop();
+    this.book = book;
+    this.content = content;
+    this.settings = settings;
+    this.coverUrl = book.cover ? await blobToDataUrl(book.cover) : null;
+    const pr = book.progress || { ch: 0, sent: 0 };
+    await this.loadChapter(pr.ch || 0, pr.sent || 0);
+  }
+
+  async applySettings(settings) {
+    const wasPlaying = this.playing;
+    this.stop();
+    this.settings = settings;
+    if (this.book) await this.loadChapter(this.ch, this.currentSentence());
+    if (wasPlaying) this.play();
+  }
+
+  async loadChapter(ch, sent = 0) {
+    this.token++;
+    this.chapterToken = (this.chapterToken || 0) + 1;
+    this.revokeAll();
+    this.ch = Math.max(0, Math.min(ch, this.content.chapters.length - 1));
+    const chap = this.content.chapters[this.ch];
+    const lang = this.book.lang || 'en';
+    this.sentences = buildModel(chap, lang);
+    this.engine = ENGINES[this.settings.engine || 'piper'];
+    this.voice = await this.resolveVoice();
+    this.sig = engineSignature(this.settings, this.engine.id, lang);
+    this.chunks = makeChunks(this.sentences, this.engine.chunk);
+    this.idx = chunkIndexForSentence(this.chunks, sent);
+    this.durations.clear();
+    this.loadedIdx = -1;
+    this.emit('chapter');
+    this.emit('chunk');
+    this.updateSession();
+    this.purgeAudio();
+  }
+
+  async resolveVoice() {
+    const lang = this.book.lang || 'en';
+    const prefs = { ...voicePrefs(this.settings, this.engine.id, lang) };
+    if (!prefs.main) {
+      try {
+        const list = await this.engine.voices(lang, this.settings[this.engine.id] || {});
+        const pick = list.find((v) => /medium/.test(v.id)) || list.find((v) => /★/.test(v.name)) || list[0];
+        prefs.main = pick?.id;
+      } catch (e) { console.warn(e); }
+    }
+    return prefs;
+  }
+
+  currentSentence() { return this.chunks?.[this.idx]?.start || 0; }
+
+  /* ---------- Ses üretimi ve önbellek ---------- */
+  ctxFor(i) {
+    return {
+      cfg: this.settings[this.engine.id] || {},
+      voice: this.voice,
+      lang: this.book.lang || 'en',
+      speed: this.settings.speed || 1,
+      prevText: this.chunks[i - 1]?.text.slice(-300),
+      nextText: this.chunks[i + 1]?.text.slice(0, 300),
+      onDownload: (p) => this.emit('download', p),
+    };
+  }
+
+  cacheKey(i) { return `${this.book.id}|${this.sig}|${this.ch}|${i}`; }
+
+  ensureBlob(i) {
+    if (this.blobJobs.has(i)) return this.blobJobs.get(i);
+    const c = this.chunks[i];
+    const key = this.cacheKey(i);
+    const job = (async () => {
+      if (c.scene) return silentWav(c.pauseAfter);
+      let blob = await db.get('audio', key).catch(() => null);
+      if (!blob) {
+        blob = await this.engine.synth(c, this.ctxFor(i));
+        db.put('audio', blob, key).catch(() => {});
+      }
+      return blob;
+    })();
+    this.blobJobs.set(i, job);
+    job.then(() => this.blobJobs.delete(i), () => this.blobJobs.delete(i));
+    return job;
+  }
+
+  getUrl(i) {
+    if (!this.urls.has(i)) {
+      const p = this.ensureBlob(i).then((b) => URL.createObjectURL(b));
+      p.catch(() => this.urls.delete(i));
+      this.urls.set(i, p);
+    }
+    return this.urls.get(i);
+  }
+
+  pump() {
+    if (this.engine.id === 'system') return;
+    const conc = this.engine.concurrency || 1;
+    const ahead = this.engine.id === 'piper' ? 6 : 3;
+    const tok = this.token;
+    for (let j = this.idx; j < Math.min(this.chunks.length, this.idx + ahead) && this.inflight < conc; j++) {
+      if (this.urls.has(j)) continue;
+      this.inflight++;
+      this.getUrl(j).catch(() => {}).finally(() => { this.inflight--; if (tok === this.token) this.pump(); });
+    }
+    // eski URL'leri bırak
+    for (const [j, p] of this.urls) {
+      if (j < this.idx - 2) { p.then((u) => URL.revokeObjectURL(u)).catch(() => {}); this.urls.delete(j); }
+    }
+  }
+
+  revokeAll() {
+    for (const p of this.urls.values()) p.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+    this.urls.clear();
+    this.inflight = 0;
+  }
+
+  async purgeAudio() {
+    try {
+      const prefix = `${this.book.id}|`;
+      const keys = await db.keys('audio', IDBKeyRange.bound(prefix, prefix + '\uffff'));
+      for (const k of keys) {
+        const [, sig, ch] = k.split('|');
+        if (sig !== this.sig || Math.abs(Number(ch) - this.ch) > 1) await db.del('audio', k);
+      }
+    } catch {}
+  }
+
+  /** Bölümün tamamını önceden üretir — kilit ekranında kesintisiz dinleme için. */
+  async prepareChapter() {
+    if (this.engine.id === 'system') return;
+    const tok = this.chapterToken;
+    const end = this.chunks.length;
+    let next = this.idx;
+    const total = end - next;
+    let done = 0;
+    let failed = false;
+    this.preparing = true;
+    this.emit('prepare', { done, total });
+    const conc = this.engine.concurrency || 1;
+    const worker = async () => {
+      while (next < end && tok === this.chapterToken && !failed) {
+        const i = next++;
+        try { await this.ensureBlob(i); } catch (e) { failed = true; this.emit('error', e.message); return; }
+        done++;
+        this.emit('prepare', { done, total });
+      }
+    };
+    await Promise.all(Array.from({ length: conc }, worker));
+    this.preparing = false;
+    this.emit('prepare', { done, total, finished: !failed && done === total });
+  }
+
+  /* ---------- Oynatma ---------- */
+  play() {
+    if (!this.book) return;
+    if (this.engine.id === 'system') { this.playing = true; this.emit('state'); this.updateSession(); this.playSystem(); return; }
+    // iOS: dokunma anında ses öğesini "aç"
+    if (!this.unlocked) {
+      this.audio.src = this.silenceUrl;
+      this.audio.play().catch(() => {});
+      this.unlocked = true;
+    }
+    this.playing = true;
+    this.emit('state');
+    this.updateSession();
+    if (this.loadedIdx === this.idx && this.audio.currentTime > 0 && !this.audio.ended) {
+      this.audio.play().catch((e) => this.playFailed(e));
+    } else {
+      this.playCurrent();
+    }
+  }
+
+  pause() {
+    this.playing = false;
+    this.token++;
+    this.waiting = false;
+    if (this.engine?.id === 'system') speechSynthesis.cancel();
+    else if (!this.audio.paused) { this.ownPauses++; this.audio.pause(); }
+    this.emit('state');
+    this.updateSession();
+    this.saveProgress();
+  }
+
+  toggle() { this.playing ? this.pause() : this.play(); }
+
+  stop() {
+    if (this.playing) this.pause();
+    this.audio.removeAttribute('src');
+    this.loadedIdx = -1;
+  }
+
+  playFailed(e) {
+    console.warn(e);
+    this.playing = false;
+    this.emit('state');
+    if (e?.name === 'NotAllowedError') this.emit('error', 'Oynatmak için ▶︎ tuşuna dokun.');
+  }
+
+  async playCurrent() {
+    const tok = ++this.token;
+    if (this.idx >= this.chunks.length) return this.chapterEnded();
+    this.emit('chunk');
+    this.saveProgress();
+    this.pump();
+    const urlP = this.getUrl(this.idx);
+    let url = await Promise.race([urlP.catch(() => null), sleep(120).then(() => undefined)]);
+    if (url === undefined) {
+      // hazır değil: sessizlik döngüsü ile ses oturumunu canlı tut
+      this.waiting = true;
+      this.emit('waiting', true);
+      this.audio.loop = true;
+      this.audio.src = this.silenceUrl;
+      this.audio.play().catch(() => {});
+      try { url = await urlP; } catch (e) { url = null; this.lastError = e; }
+      this.waiting = false;
+      this.audio.loop = false;
+      this.emit('waiting', false);
+    }
+    if (tok !== this.token || !this.playing) return;
+    if (!url) {
+      let err = this.lastError;
+      try { await urlP; } catch (e) { err = e; }
+      this.pause();
+      this.emit('error', err?.message || 'Ses üretilemedi');
+      return;
+    }
+    this.loadedIdx = this.idx;
+    this.audio.src = url;
+    const c = this.chunks[this.idx];
+    const expressive = this.engine.id === 'piper' && c.excl ? 1.04 : 1;
+    this.audio.playbackRate = (this.settings.speed || 1) * expressive;
+    this.audio.defaultPlaybackRate = this.audio.playbackRate;
+    try { await this.audio.play(); } catch (e) { if (tok === this.token) this.playFailed(e); }
+  }
+
+  onEnded() {
+    if (!this.playing || this.waiting) return;
+    if (this.loadedIdx !== this.idx) return;
+    if (this.checkSleep()) return;
+    this.idx++;
+    this.playCurrent();
+  }
+
+  async playSystem() {
+    const tok = ++this.token;
+    const eng = this.engine;
+    while (this.playing && tok === this.token) {
+      if (this.idx >= this.chunks.length) { await this.chapterEnded(); return; }
+      this.emit('chunk');
+      this.saveProgress();
+      const c = this.chunks[this.idx];
+      try {
+        if (c.scene) await sleep(c.pauseAfter);
+        else await eng.speak(c, this.ctxFor(this.idx));
+      } catch (e) { this.pause(); this.emit('error', 'iPhone sesi hata verdi: ' + e.message); return; }
+      if (tok !== this.token || !this.playing) return;
+      if (this.checkSleep()) return;
+      this.idx++;
+    }
+  }
+
+  async chapterEnded() {
+    if (this.sleepAt === 'chapter') { this.sleepAt = null; this.emit('sleep', null); this.pause(); return; }
+    if (this.ch + 1 >= this.content.chapters.length) {
+      this.pause();
+      this.idx = this.chunks.length - 1;
+      this.emit('finished');
+      return;
+    }
+    const wasPlaying = this.playing;
+    await this.loadChapter(this.ch + 1, 0);
+    this.playing = wasPlaying;
+    if (wasPlaying) this.engine.id === 'system' ? this.playSystem() : this.playCurrent();
+  }
+
+  /* ---------- Gezinme ---------- */
+  dur(i) { return this.durations.get(i) ?? estimateSeconds(this.chunks[i]?.text || '') / (this.settings.speed || 1); }
+
+  seekSeconds(sec) {
+    const wasPlaying = this.playing;
+    if (wasPlaying) this.pause();
+    let i = this.idx;
+    if (sec < 0) {
+      let acc = this.loadedIdx === i ? this.audio.currentTime : 0;
+      while (i > 0 && acc < -sec) { i--; acc += this.dur(i); }
+    } else {
+      let acc = this.loadedIdx === i ? this.dur(i) - this.audio.currentTime : this.dur(i);
+      while (i < this.chunks.length - 1 && acc < sec) { i++; acc += this.dur(i); }
+      if (acc < sec && i === this.chunks.length - 1) i++;
+    }
+    this.jumpToChunk(i, wasPlaying);
+  }
+
+  jumpToChunk(i, autoplay = this.playing) {
+    if (this.playing) this.pause();
+    if (i >= this.chunks.length) { this.idx = this.chunks.length; if (autoplay) { this.playing = true; this.chapterEnded(); } return; }
+    this.idx = Math.max(0, i);
+    this.loadedIdx = -1;
+    this.emit('chunk');
+    this.saveProgress();
+    if (autoplay) this.play();
+  }
+
+  jumpToSentence(s, autoplay = true) { this.jumpToChunk(chunkIndexForSentence(this.chunks, s), autoplay); }
+
+  async gotoChapter(ch, autoplay = this.playing) {
+    if (this.playing) this.pause();
+    await this.loadChapter(ch, 0);
+    this.saveProgress();
+    if (autoplay) this.play();
+  }
+
+  setSpeed(s) {
+    this.settings.speed = s;
+    if (this.engine.id !== 'system') {
+      this.audio.playbackRate = s;
+      this.audio.defaultPlaybackRate = s;
+    }
+    this.emit('state');
+  }
+
+  /* ---------- Uyku zamanlayıcı ---------- */
+  setSleep(minutes) {
+    this.sleepAt = minutes === 'chapter' ? 'chapter' : minutes ? Date.now() + minutes * 60000 : null;
+    this.emit('sleep', this.sleepAt);
+  }
+  checkSleep() {
+    if (typeof this.sleepAt === 'number' && Date.now() >= this.sleepAt) {
+      this.sleepAt = null;
+      this.emit('sleep', null);
+      if (this.playing) this.pause();
+      return true;
+    }
+    if (typeof this.sleepAt === 'number') this.emit('sleeptick', this.sleepAt - Date.now());
+    return false;
+  }
+
+  /* ---------- İlerleme ---------- */
+  progressPct() {
+    const cc = this.book.chapterChars || [];
+    const total = this.book.totalChars || 1;
+    let before = 0;
+    for (let i = 0; i < this.ch; i++) before += cc[i] || 0;
+    const s = this.currentSentence();
+    for (let i = 0; i < s && i < this.sentences.length; i++) before += this.sentences[i].t.length + 1;
+    return Math.min(100, (before / total) * 100);
+  }
+
+  saveProgress() {
+    if (!this.book) return;
+    this.book.progress = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now() };
+    db.put('books', this.book).catch(() => {});
+  }
+
+  /* ---------- Kilit ekranı ---------- */
+  setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (a, h) => { try { ms.setActionHandler(a, h); } catch {} };
+    set('play', () => this.play());
+    set('pause', () => this.pause());
+    set('seekbackward', () => this.seekSeconds(-30));
+    set('seekforward', () => this.seekSeconds(30));
+    set('previoustrack', () => this.seekSeconds(-30));
+    set('nexttrack', () => this.seekSeconds(30));
+    set('stop', () => this.pause());
+  }
+
+  updateSession() {
+    if (!('mediaSession' in navigator) || !this.book) return;
+    const chap = this.content.chapters[this.ch];
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: chap?.title || this.book.title,
+        artist: this.book.author || '',
+        album: this.book.title,
+        artwork: this.coverUrl ? [{ src: this.coverUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
+      });
+      navigator.mediaSession.playbackState = this.playing ? 'playing' : 'paused';
+    } catch {}
+  }
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => resolve(null);
+    r.readAsDataURL(blob);
+  });
+}
