@@ -27,11 +27,22 @@ export class Player extends EventTarget {
     this.ownPauses = 0;
     this.audio.addEventListener('pause', () => {
       if (this.ownPauses > 0) { this.ownPauses--; return; }
-      // Kulaklık çıkarılınca veya Siri/arama kesince sistem duraklatır
-      if (this.playing && !this.waiting && !this.audio.ended && this.engine?.id !== 'system') {
-        this.playing = false; this.token++; this.emit('state'); this.updateSession();
+      // Kulaklık/araba bağlantısı kesilince veya Siri/arama araya girince sistem duraklatır
+      if (this.playing && !this.audio.ended && this.engine?.id !== 'system') {
+        this.playing = false; this.token++; this.waiting = false; this.audio.loop = false;
+        this.emit('state'); this.updateSession();
+        this.saveProgress(); this.addHistory();
       }
     });
+    // Ses çıkışı değişince (araba/Bluetooth/kulaklık bağlantısı kesildi) duraklat
+    try {
+      navigator.mediaDevices?.addEventListener('devicechange', () => {
+        if (this.playing && this.settings?.pauseOnDeviceChange !== false) {
+          this.pause();
+          this.emit('notice', 'Audio device changed, so playback was paused.');
+        }
+      });
+    } catch {}
     setInterval(() => this.checkSleep(), 1000);
     this.setupMediaSession();
   }
@@ -45,8 +56,22 @@ export class Player extends EventTarget {
     this.content = content;
     this.settings = settings;
     this.coverUrl = book.cover ? await blobToDataUrl(book.cover) : null;
-    const pr = book.progress || { ch: 0, sent: 0 };
+    const pr = await this.latestProgress(book);
+    book.progress = pr;
     await this.loadChapter(pr.ch || 0, pr.sent || 0);
+  }
+
+  /** Üç kayıt yerinden (kitap kaydı, küçük IDB kaydı, localStorage) en yenisini seç. */
+  async latestProgress(book) {
+    const cands = [book.progress];
+    try { cands.push(await db.get('kv', 'prog:' + book.id)); } catch {}
+    try { cands.push(JSON.parse(localStorage.getItem('prog:' + book.id) || 'null')); } catch {}
+    const best = cands.filter(Boolean).sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+    let hist = [];
+    try { hist = JSON.parse(localStorage.getItem('hist:' + book.id) || '[]'); } catch {}
+    if (!hist.length) { try { hist = (await db.get('kv', 'hist:' + book.id)) || []; } catch {} }
+    this.history = hist;
+    return best || { ch: 0, sent: 0 };
   }
 
   async applySettings(settings) {
@@ -222,6 +247,7 @@ export class Player extends EventTarget {
     this.emit('state');
     this.updateSession();
     this.saveProgress();
+    this.addHistory();
   }
 
   toggle() { this.playing ? this.pause() : this.play(); }
@@ -311,6 +337,7 @@ export class Player extends EventTarget {
       return;
     }
     const wasPlaying = this.playing;
+    this.addHistory();
     await this.loadChapter(this.ch + 1, 0);
     this.playing = wasPlaying;
     if (wasPlaying) this.engine.id === 'system' ? this.playSystem() : this.playCurrent();
@@ -390,9 +417,39 @@ export class Player extends EventTarget {
   }
 
   saveProgress() {
-    if (!this.book) return;
-    this.book.progress = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now() };
-    db.put('books', this.book).catch(() => {});
+    if (!this.book || !this.chunks) return;
+    const pr = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now() };
+    this.book.progress = pr;
+    const id = this.book.id;
+    // 1) localStorage: senkron, uygulama arka planda kapansa bile en güvenilir kayıt
+    try { localStorage.setItem('prog:' + id, JSON.stringify(pr)); } catch {}
+    // 2) küçük IDB kaydı: hızlı tamamlanır
+    db.put('kv', pr, 'prog:' + id).catch(() => {});
+    // 3) kitap kaydı (kütüphane ekranı için), en fazla 20 sn'de bir
+    if (!this.lastBookSave || pr.at - this.lastBookSave > 20000) {
+      this.lastBookSave = pr.at;
+      db.put('books', this.book).catch(() => {});
+    }
+  }
+
+  /** Dinleme geçmişi: duraklatma, bölüm değişimi ve uygulamadan çıkışta kayıt. */
+  addHistory() {
+    if (!this.book || !this.chunks) return;
+    const sent = this.currentSentence();
+    const entry = { ch: this.ch, sent, at: Date.now(), title: this.content.chapters[this.ch]?.title || '',
+      text: (this.sentences[sent]?.t || '').replace(/^["“«„—–-]+\s*/, '').slice(0, 90), pct: this.progressPct() };
+    const hist = (this.history || []).filter((h) => !(h.ch === entry.ch && Math.abs(h.sent - entry.sent) < 3));
+    hist.unshift(entry);
+    this.history = hist.slice(0, 20);
+    const id = this.book.id;
+    try { localStorage.setItem('hist:' + id, JSON.stringify(this.history)); } catch {}
+    db.put('kv', this.history, 'hist:' + id).catch(() => {});
+  }
+
+  async gotoPosition(ch, sent, autoplay = false) {
+    if (this.playing) this.pause();
+    if (ch !== this.ch) await this.loadChapter(ch, sent);
+    this.jumpToSentence(sent, autoplay);
   }
 
   /* ---------- Kilit ekranı ---------- */

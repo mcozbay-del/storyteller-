@@ -211,3 +211,7 @@ textarea { resize: vertical; font-size: 14px; }
 .wtop b { font-family: var(--serif); font-size: 19px; }
 .wtop span { flex: 1; color: var(--accent); }
 .witem .quote { margin: 6px 0; }
+
+.chitem.hist { align-items: flex-start; }
+.chitem.hist .num { font-size: 12px; padding-top: 2px; min-width: 36px; }
+.chitem.hist small { font-family: var(--serif); font-size: 13px; }
