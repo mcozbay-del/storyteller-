@@ -326,6 +326,54 @@ function linesToParagraphs(lines) {
   return paras;
 }
 
+/* ---------------- Project Gutenberg (HTML veya TXT) ---------------- */
+function decodeText(buf) {
+  const head = new TextDecoder('latin1').decode(buf.slice(0, 2000));
+  const declared = head.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1];
+  try { return new TextDecoder(declared || 'utf-8', { fatal: true }).decode(buf); } catch { return new TextDecoder('windows-1252').decode(buf); }
+}
+/** Gutenberg'in lisans başlığını ve sonunu at, yalnızca kitabı bırak. */
+function trimGutenberg(paras) {
+  const start = paras.findIndex((p) => /\*\*\*\s*START OF (THE|THIS) PROJECT GUTENBERG/i.test(p));
+  let end = paras.findIndex((p, i) => i > start && /\*\*\*\s*END OF (THE|THIS) PROJECT GUTENBERG|^End of (the )?Project Gutenberg/i.test(p));
+  if (end < 0) end = paras.length;
+  return paras.slice(start + 1, end);
+}
+export async function importGutenberg(buf, kind, meta) {
+  const text = decodeText(buf);
+  let chapters = [];
+  if (kind === 'html') {
+    const doc = new DOMParser().parseFromString(text, 'text/html');
+    doc.querySelectorAll('.pagenum, .pageno, .pagebreak, .fnanchor').forEach((e) => e.remove());
+    const MARK = '\u0001';
+    doc.querySelectorAll('h1, h2, h3').forEach((e) => e.prepend(MARK));
+    let cur = { title: 'Beginning', paragraphs: [], body: false };
+    for (const p of trimGutenberg(extractParagraphs(doc.body))) {
+      const heading = p.startsWith(MARK);
+      const t = p.replaceAll(MARK, '').trim();
+      if (!t) continue;
+      if (heading) {
+        if (cur.body) { chapters.push(cur); cur = { title: t, paragraphs: [], body: false }; }
+        cur.title = t.slice(0, 120); // art arda başlıklarda ("CARMEN" + "I.") sonuncusu bölüm adı olur
+      } else cur.body = true;
+      cur.paragraphs.push(t);
+    }
+    if (cur.paragraphs.length) chapters.push(cur);
+    chapters = chapters.map(({ title, paragraphs }) => ({ title, paragraphs }));
+    if (chapters.length === 1 && chapters[0].paragraphs.length > 120) chapters = splitParts(chapters[0].paragraphs);
+  } else {
+    chapters = importTxt(trimGutenberg(text.replace(/\r/g, '').split(/\n\s*\n/)).join('\n\n')).chapters;
+  }
+  chapters = chapters.filter((c) => c.paragraphs.join('').trim());
+  if (chapters.reduce((n, c) => n + c.paragraphs.join(' ').length, 0) < 1000) throw new Error('No readable text found.');
+  return { ...meta, chapters, format: kind, cover: await placeholderCover(meta.title, meta.author) };
+}
+function splitParts(all) {
+  const out = [];
+  for (let i = 0; i < all.length; i += 80) out.push({ title: `Part ${out.length + 1}`, paragraphs: all.slice(i, i + 80) });
+  return out;
+}
+
 /* ---------------- TXT ---------------- */
 function importTxt(text) {
   const paras = text.replace(/\r/g, '').split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).filter(Boolean);

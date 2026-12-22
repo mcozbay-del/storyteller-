@@ -20,15 +20,30 @@
     <header class="top">
       <h1>My Library</h1>
       <div class="top-actions">
+        <button class="icon-btn" id="go-discover" aria-label="Free books">🌐</button>
         <button class="icon-btn" id="go-words" aria-label="Words">📖</button>
         <button class="icon-btn" id="go-settings" aria-label="Settings">⚙︎</button>
       </div>
     </header>
+    <div id="lib-tools" class="lib-tools" hidden>
+      <button id="stats-line" class="stats-line"></button>
+      <div class="lib-row">
+        <input id="lib-q" type="search" placeholder="Search library" autocomplete="off">
+        <select id="lib-sort" aria-label="Sort">
+          <option value="recent">Recent</option><option value="added">Added</option>
+          <option value="title">Title</option><option value="author">Author</option>
+        </select>
+      </div>
+      <div id="lib-filter" class="pills small">
+        <button class="pill on" data-f="all">All</button><button class="pill" data-f="reading">In progress</button><button class="pill" data-f="done">Finished</button>
+      </div>
+    </div>
     <div id="grid" class="grid"></div>
     <div id="empty" class="empty" hidden>
       <div class="empty-art">📚</div>
       <p><b>Your library is empty.</b></p>
       <p>Tap <b>+</b> at the bottom right to add an EPUB, PDF or TXT. Books are stored only on this phone.</p>
+      <button class="sheet-btn primary" id="empty-discover">🌐 Find free books</button>
     </div>
     <label class="fab" aria-label="Add book">
       <span>+</span>
@@ -70,9 +85,27 @@
       <div class="controls2">
         <button class="chip" id="c-sleep">☾ Sleep</button>
         <button class="chip" id="c-prepare">⬇︎ Prepare chapter</button>
-        <button class="chip" id="c-words">Aa Word mode</button>
+        <button class="chip" id="c-words">Aa Words</button>
+        <button class="chip" id="c-bookmark" aria-label="Bookmarks">🔖</button>
       </div>
     </footer>
+  </section>
+
+  <!-- ÜCRETSİZ KİTAPLAR -->
+  <section id="v-discover" class="view" hidden>
+    <header class="top slim">
+      <button class="icon-btn" data-back aria-label="Back">‹</button>
+      <div class="top-title"><b>Free books</b><span>Public-domain classics</span></div>
+      <span class="icon-btn"></span>
+    </header>
+    <div class="pad">
+      <div class="lib-row"><input id="d-q" type="search" placeholder="Title or author" autocomplete="off"><select id="d-lang" aria-label="Language"></select></div>
+      <p id="d-info" class="muted"></p>
+      <div id="d-list"></div>
+      <button id="d-more" class="sheet-btn" hidden>Show more</button>
+      <div id="d-sites"></div>
+      <p class="muted"><small>Books come from Project Gutenberg via the Internet Archive and are in the public domain in the US. Rules can differ in your country.</small></p>
+    </div>
   </section>
 
   <!-- KELİMELER -->
@@ -84,6 +117,7 @@
     </header>
     <div class="pad">
       <select id="w-lang"></select>
+      <button id="w-practice" class="sheet-btn primary" hidden>🃏 Practise words</button>
       <div id="w-list" class="wlist"></div>
     </div>
   </section>

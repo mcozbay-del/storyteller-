@@ -54,11 +54,49 @@ function b64ToBytes(b64) {
 const xmlEsc = (s) => s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]);
 
 async function httpError(res, service) {
-  let msg = '';
-  try { msg = (await res.text()).slice(0, 200); } catch {}
-  if (res.status === 401 || res.status === 403) return new Error(`${service}: API key is invalid or not authorized.`);
-  if (res.status === 429) return new Error(`${service}: usage limit reached, try again later.`);
-  return new Error(`${service} error (${res.status}) ${msg}`);
+  let msg = '', code = '';
+  try {
+    msg = await res.text();
+    const j = JSON.parse(msg);
+    const e = j.error || j.detail || j;
+    msg = typeof e === 'string' ? e : e.message || msg;
+    code = `${e.code || ''} ${e.status || ''} ${e.type || ''}`;
+  } catch {}
+  msg = String(msg).slice(0, 180);
+  const why = msg ? ` (${msg})` : '';
+  if (res.status === 402 || /insufficient_quota|billing|payment/i.test(code + msg)) {
+    return new Error(`${service}: this voice or account needs a paid plan or credit${why}`);
+  }
+  if (res.status === 401 || res.status === 403 || /api key not valid/i.test(msg)) return new Error(`${service}: the API key was not accepted${why}`);
+  if (res.status === 404) return new Error(`${service}: model or voice not found. Clear the Model field in Settings to use the default${why}`);
+  if (res.status === 429) return new Error(`${service}: free or rate limit reached, try again later${why}`);
+  return new Error(`${service} error ${res.status}${why}`);
+}
+
+/** Anahtar kontrolü + zaman aşımı + anlaşılır ağ hatası. */
+async function cloudFetch(service, cfg, url, init) {
+  if (!String(cfg?.key || '').trim()) throw new Error(`${service}: enter your API key in Settings first.`);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 90000);
+  try {
+    const res = await fetch(url, { ...init, signal: ctl.signal });
+    if (!res.ok) throw await httpError(res, service);
+    return await res.blob(); // gövde de zaman aşımına dahil
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error(`${service} did not answer in time. Try again.`);
+    if (e instanceof TypeError) throw new Error(`Can't reach ${service}. Check your internet connection.`);
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+/** İlerleme olmadan `ms` geçerse hata verir (Piper bazen sessizce takılır). */
+function watchdog(ms, message, run) {
+  return new Promise((resolve, reject) => {
+    let t;
+    const kick = () => { clearTimeout(t); t = setTimeout(() => reject(new Error(message)), ms); };
+    kick();
+    run(kick).then(resolve, reject).finally(() => clearTimeout(t));
+  });
 }
 
 /* ---------------- Ortak üslup talimatı (OpenAI / Gemini) ---------------- */
@@ -174,10 +212,11 @@ const piper = {
     return (PIPER_FALLBACK[lang] || []).map((k) => ({ id: k, name: prettyPiper(k) }));
   },
   async synth(chunk, ctx) {
-    const tts = await loadVits();
+    const tts = await loadVits().catch(() => { throw new Error("Can't load Piper. The first use needs an internet connection."); });
     const voiceId = chunk.dlg && ctx.voice.dlg ? ctx.voice.dlg : ctx.voice.main;
     if (!voiceId) throw new Error('No Piper voice selected for this language (Settings).');
-    const wav = await tts.predict({ text: chunk.text, voiceId }, ctx.onDownload);
+    const wav = await watchdog(90000, 'Piper did not respond. Close and reopen the app, or choose another voice.',
+      (kick) => tts.predict({ text: chunk.text, voiceId }, (p) => { kick(); ctx.onDownload?.(p); }));
     return padWav(wav, chunk.pauseAfter);
   },
 };
@@ -289,13 +328,12 @@ const openai = {
     const cfg = ctx.cfg;
     const voice = (chunk.dlg && ctx.voice.dlg) || ctx.voice.main || 'nova';
     const instructions = (cfg.tone || DEFAULT_TONE) + (chunk.dlg ? ' ' + DIALOGUE_TONE : '');
-    const res = await fetch('https://api.openai.com/v1/audio/speech', {
+    const blob = await cloudFetch('OpenAI', cfg, 'https://api.openai.com/v1/audio/speech', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${cfg.key}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${String(cfg.key).trim()}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: cfg.model || 'gpt-4o-mini-tts', voice, input: chunk.text, instructions, response_format: 'mp3' }),
     });
-    if (!res.ok) throw await httpError(res, 'OpenAI');
-    return new Blob([await res.arrayBuffer()], { type: 'audio/mpeg' });
+    return new Blob([blob], { type: 'audio/mpeg' });
   },
 };
 
@@ -313,9 +351,7 @@ const eleven = {
   async voices(_lang, cfg) {
     if (!cfg?.key) return [];
     if (!elevenVoiceCache.has(cfg.key)) {
-      const res = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': cfg.key } });
-      if (!res.ok) throw await httpError(res, 'ElevenLabs');
-      const j = await res.json();
+      const j = JSON.parse(await (await cloudFetch('ElevenLabs', cfg, 'https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': cfg.key } })).text());
       elevenVoiceCache.set(cfg.key, (j.voices || []).map((v) => ({ id: v.voice_id, name: `${v.name}${v.labels?.accent ? ' · ' + v.labels.accent : ''}` })));
     }
     return elevenVoiceCache.get(cfg.key);
@@ -324,7 +360,7 @@ const eleven = {
     const cfg = ctx.cfg;
     const voice = (chunk.dlg && ctx.voice.dlg) || ctx.voice.main;
     if (!voice) throw new Error('No ElevenLabs voice selected (Settings).');
-    const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`, {
+    const blob = await cloudFetch('ElevenLabs', cfg, `https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`, {
       method: 'POST',
       headers: { 'xi-api-key': cfg.key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -335,8 +371,7 @@ const eleven = {
         voice_settings: { stability: 0.38, similarity_boost: 0.75, style: 0.35, use_speaker_boost: true },
       }),
     });
-    if (!res.ok) throw await httpError(res, 'ElevenLabs');
-    return new Blob([await res.arrayBuffer()], { type: 'audio/mpeg' });
+    return new Blob([blob], { type: 'audio/mpeg' });
   },
 };
 
@@ -358,7 +393,7 @@ const gemini = {
     const voiceName = ctx.voice.main || 'Kore';
     const model = cfg.model || 'gemini-3.8-flash-tts';
     const prompt = `${cfg.tone || DEFAULT_TONE} Give each character's dialogue its own expressive delivery.\n\n${chunk.text}`;
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    const blob = await cloudFetch('Gemini', cfg, `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST',
       headers: { 'x-goog-api-key': cfg.key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -366,8 +401,7 @@ const gemini = {
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
       }),
     });
-    if (!res.ok) throw await httpError(res, 'Gemini');
-    const j = await res.json();
+    const j = JSON.parse(await blob.text());
     const part = j.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
     if (!part) throw new Error('Gemini returned no audio.');
     const bytes = b64ToBytes(part.inlineData.data);

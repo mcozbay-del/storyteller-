@@ -10,6 +10,11 @@ Books are stored **only on your phone**: no server, no account.
 - The sentence being read is highlighted; tap a sentence to read from there
 - Dialogue is detected automatically; characters can get their own voice
 - **Word mode**: tap a word to see its translation, save it to your word list, export as CSV
+- **Free books**: search public-domain books (Project Gutenberg) and add them with one tap
+- Bookmarks with notes, search in book, text size and page colours
+- Speed per book, time left, smart rewind after a long pause
+- Library search, sorting and filters; daily listening goal and streak
+- Flashcards for saved words (spaced repetition)
 - 6 voice engines:
 
 | Engine | Cost | Lock screen | Notes |

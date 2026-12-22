@@ -1,6 +1,7 @@
 // Medya oynatıcı: parça kuyruğu, önceden üretim, kilit ekranı (Media Session), ±30 sn, hız, uyku zamanlayıcı.
 import { db } from './db.js';
 import { ENGINES, voicePrefs, engineSignature, silentWav, primeSpeech } from './engines.js';
+import { addListening } from './stats.js';
 import { buildModel, makeChunks, chunkIndexForSentence, estimateSeconds } from './text.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -24,12 +25,15 @@ export class Player extends EventTarget {
     this.audio.addEventListener('loadedmetadata', () => {
       if (this.loadedIdx >= 0 && isFinite(this.audio.duration)) this.durations.set(this.loadedIdx, this.audio.duration);
     });
+    this.finished = false;     // kitap sonuna gelindi (%100)
+    this.pausedAt = null;      // akıllı geri sarma için
+    this.lastTick = Date.now();
     this.ownPauses = 0;
     this.audio.addEventListener('pause', () => {
       if (this.ownPauses > 0) { this.ownPauses--; return; }
       // Kulaklık/araba bağlantısı kesilince veya Siri/arama araya girince sistem duraklatır
       if (this.playing && !this.audio.ended && this.engine?.id !== 'system') {
-        this.playing = false; this.token++; this.waiting = false; this.audio.loop = false;
+        this.playing = false; this.pausedAt = Date.now(); this.token++; this.waiting = false; this.audio.loop = false;
         this.emit('state'); this.updateSession();
         this.saveProgress(); this.addHistory();
       }
@@ -43,7 +47,7 @@ export class Player extends EventTarget {
         }
       });
     } catch {}
-    setInterval(() => this.checkSleep(), 1000);
+    setInterval(() => { this.checkSleep(); this.countListening(); }, 1000);
     this.setupMediaSession();
   }
 
@@ -59,7 +63,14 @@ export class Player extends EventTarget {
     const pr = await this.latestProgress(book);
     book.progress = pr;
     await this.loadChapter(pr.ch || 0, pr.sent || 0);
+    // Eski sürümler biten kitabı ~%99,8'de bırakıyordu: son parçadaysa bitmiş say
+    const atEnd = pr.pct > 99 && this.ch === content.chapters.length - 1 && this.idx === this.chunks.length - 1;
+    this.finished = !!pr.finished || atEnd;
+    this.pausedAt = pr.at && !this.finished ? pr.at : null;
   }
+
+  /** Kitaba özel hız; yoksa genel hız. */
+  get speed() { return this.book?.speed || this.settings?.speed || 1; }
 
   /** Üç kayıt yerinden (kitap kaydı, küçük IDB kaydı, localStorage) en yenisini seç. */
   async latestProgress(book) {
@@ -78,11 +89,14 @@ export class Player extends EventTarget {
     const wasPlaying = this.playing;
     this.stop();
     this.settings = settings;
-    if (this.book) await this.loadChapter(this.ch, this.currentSentence());
+    const fin = this.finished;
+    if (this.book) { await this.loadChapter(this.ch, this.currentSentence()); this.finished = fin; }
     if (wasPlaying) this.play();
   }
 
   async loadChapter(ch, sent = 0) {
+    this.finished = false;
+    this.pausedAt = null;
     this.token++;
     this.chapterToken = (this.chapterToken || 0) + 1;
     this.revokeAll();
@@ -124,7 +138,7 @@ export class Player extends EventTarget {
       cfg: this.settings[this.engine.id] || {},
       voice: this.voice,
       lang: this.book.lang || 'en',
-      speed: this.settings.speed || 1,
+      speed: this.speed,
       prevText: this.chunks[i - 1]?.text.slice(-300),
       nextText: this.chunks[i + 1]?.text.slice(0, 300),
       onDownload: (p) => this.emit('download', p),
@@ -221,6 +235,8 @@ export class Player extends EventTarget {
   /* ---------- Oynatma ---------- */
   play() {
     if (!this.book) return;
+    this.finished = false;
+    this.smartRewind();
     if (this.engine.id === 'system') { primeSpeech(); this.playing = true; this.emit('state'); this.updateSession(); this.playSystem(); return; }
     // iOS: dokunma anında ses öğesini "aç"
     if (!this.unlocked) {
@@ -239,6 +255,7 @@ export class Player extends EventTarget {
   }
 
   pause() {
+    if (this.playing) this.pausedAt = Date.now();
     this.playing = false;
     this.token++;
     this.waiting = false;
@@ -297,7 +314,7 @@ export class Player extends EventTarget {
     this.audio.src = url;
     const c = this.chunks[this.idx];
     const expressive = this.engine.id === 'piper' && c.excl ? 1.04 : 1;
-    this.audio.playbackRate = (this.settings.speed || 1) * expressive;
+    this.audio.playbackRate = this.speed * expressive;
     this.audio.defaultPlaybackRate = this.audio.playbackRate;
     try { await this.audio.play(); } catch (e) { if (tok === this.token) this.playFailed(e); }
   }
@@ -331,8 +348,13 @@ export class Player extends EventTarget {
   async chapterEnded() {
     if (this.sleepAt === 'chapter') { this.sleepAt = null; this.emit('sleep', null); this.pause(); return; }
     if (this.ch + 1 >= this.content.chapters.length) {
-      this.pause();
       this.idx = this.chunks.length - 1;
+      this.loadedIdx = -1;
+      this.finished = true;
+      this.lastBookSave = 0; // kitap kaydına da hemen yaz
+      this.pause();
+      this.pausedAt = null;
+      this.emit('chunk');
       this.emit('finished');
       return;
     }
@@ -344,7 +366,46 @@ export class Player extends EventTarget {
   }
 
   /* ---------- Gezinme ---------- */
-  dur(i) { return this.durations.get(i) ?? estimateSeconds(this.chunks[i]?.text || '') / (this.settings.speed || 1); }
+  dur(i) { return this.durations.get(i) ?? estimateSeconds(this.chunks[i]?.text || '') / this.speed; }
+
+  /** Uzun aradan sonra birkaç saniye geriden başlat (hikâyeyi hatırlamak için). */
+  smartRewind() {
+    const gap = this.pausedAt ? Date.now() - this.pausedAt : 0;
+    this.pausedAt = null;
+    if (this.settings.smartRewind === false || gap < 60000) return;
+    let sec = gap > 3600000 ? 30 : gap > 600000 ? 15 : 5;
+    if (this.loadedIdx === this.idx && this.engine.id !== 'system') {
+      if (this.audio.currentTime > sec) { this.audio.currentTime -= sec; return; }
+      sec -= this.audio.currentTime;
+    }
+    let i = this.idx;
+    while (i > 0 && sec > 0) { i--; sec -= this.dur(i); }
+    this.idx = i;
+    this.loadedIdx = -1;
+  }
+
+  /** Kalan süre tahmini (sn): bölüm ve kitap. Ölçülen gerçek okuma hızını kullanır. */
+  timeLeft() {
+    let chars = 0, secs = 0;
+    for (const [i, d] of this.durations) { const n = this.chunks[i]?.text.length; if (n) { chars += n; secs += d; } }
+    if (chars > 600 && secs > 0) this.charsPerSec = chars / secs;
+    const cps = (this.charsPerSec || 14) * this.speed;
+    if (this.finished) return { chapter: 0, book: 0 };
+    let ch = 0;
+    for (let i = this.idx; i < this.chunks.length; i++) ch += this.chunks[i].text.length;
+    let rest = ch;
+    const cc = this.book.chapterChars || [];
+    for (let i = this.ch + 1; i < cc.length; i++) rest += cc[i];
+    return { chapter: ch / cps, book: rest / cps };
+  }
+
+  /** Günlük dinleme süresi (yalnızca bu telefonda). */
+  countListening() {
+    const now = Date.now();
+    const d = Math.min(now - this.lastTick, 90000); // kilitliyken zamanlayıcı seyrek çalışabilir
+    this.lastTick = now;
+    if (this.playing && !this.waiting) addListening(d / 1000);
+  }
 
   seekSeconds(sec) {
     const wasPlaying = this.playing;
@@ -363,6 +424,8 @@ export class Player extends EventTarget {
 
   jumpToChunk(i, autoplay = this.playing) {
     if (this.playing) this.pause();
+    this.finished = false;
+    this.pausedAt = null;
     if (i >= this.chunks.length) { this.idx = this.chunks.length; if (autoplay) { this.playing = true; this.chapterEnded(); } return; }
     this.idx = Math.max(0, i);
     this.loadedIdx = -1;
@@ -381,7 +444,8 @@ export class Player extends EventTarget {
   }
 
   setSpeed(s) {
-    this.settings.speed = s;
+    this.book.speed = s;
+    db.put('books', this.book).catch(() => {});
     if (this.engine.id !== 'system') {
       this.audio.playbackRate = s;
       this.audio.defaultPlaybackRate = s;
@@ -407,6 +471,7 @@ export class Player extends EventTarget {
 
   /* ---------- İlerleme ---------- */
   progressPct() {
+    if (this.finished) return 100;
     const cc = this.book.chapterChars || [];
     const total = this.book.totalChars || 1;
     let before = 0;
@@ -418,7 +483,7 @@ export class Player extends EventTarget {
 
   saveProgress() {
     if (!this.book || !this.chunks) return;
-    const pr = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now() };
+    const pr = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now(), finished: this.finished || undefined };
     this.book.progress = pr;
     const id = this.book.id;
     // 1) localStorage: senkron, uygulama arka planda kapansa bile en güvenilir kayıt

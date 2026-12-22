@@ -1,7 +1,10 @@
 import { db, getSettings, saveSettings } from './db.js';
 import { importFile } from './importers.js';
 import { Player } from './player.js';
-import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, primeSpeech } from './engines.js';
+import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } from './engines.js';
+import { initExtras } from './extras.js';
+import { initDiscover } from './discover.js';
+import { fmtDuration } from './stats.js';
 import { LANGS } from './text.js';
 import { translate, externalLinks, saveWord, allWords, wordsToCsv, wordId } from './dict.js';
 
@@ -37,7 +40,7 @@ function toast(msg, ms = 2800) {
 
 function openSheet(...content) {
   const s = $('#sheet');
-  s.replaceChildren(h('div', { class: 'grab' }), ...content);
+  s.replaceChildren(h('div', { class: 'grab' }), ...content.filter(Boolean));
   s.hidden = false; $('#sheet-bg').hidden = false;
   requestAnimationFrame(() => s.classList.add('open'));
 }
@@ -59,12 +62,14 @@ function route() {
   closeSheet();
   if (hash.startsWith('#/book/')) openBook(decodeURIComponent(hash.slice(7)));
   else if (hash === '#/words') { show('words'); renderWords(); }
+  else if (hash === '#/discover') { show('discover'); discover.render(); }
   else if (hash === '#/settings') { show('settings'); renderSettings(); }
   else { show('library'); renderLibrary(); }
 }
 window.addEventListener('hashchange', route);
 $$('[data-back]').forEach((b) => b.addEventListener('click', () => history.length > 1 ? history.back() : (location.hash = '#/')));
 $('#go-words').onclick = () => (location.hash = '#/words');
+$('#go-discover').onclick = $('#empty-discover').onclick = () => (location.hash = '#/discover');
 $('#go-settings').onclick = () => (location.hash = '#/settings');
 $('#back').onclick = () => (location.hash = '#/');
 
@@ -74,21 +79,66 @@ function coverUrl(book) {
   return state.coverUrls.get(book.id);
 }
 
+/** Kitapta bir konuma git (gerekirse önce kitabı aç). */
+async function goTo(b, ch, sent) {
+  closeSheet();
+  if (state.current?.id !== b.id) await openBook(b.id);
+  const target = '#/book/' + encodeURIComponent(b.id);
+  if (location.hash !== target) location.hash = target;
+  await player.gotoPosition(ch, sent, false);
+  highlight(true); updatePlayerUi();
+  toast(`Moved to chapter ${ch + 1}. Tap ▶︎ to continue.`);
+}
+
+const extras = initExtras({ h, openSheet, closeSheet, toast, state, player, goTo, fmtLang, onStats: () => ($('#stats-line').textContent = extras.statsLine()) });
+
 /* ================= Kütüphane ================= */
+const lib = { q: '', filter: 'all', sort: 'recent' };
+const isDone = (b) => !!b.progress?.finished;
+function visibleBooks() {
+  const q = lib.q.trim().toLocaleLowerCase();
+  const list = state.books.filter((b) =>
+    (!q || `${b.title} ${b.author || ''}`.toLocaleLowerCase().includes(q)) &&
+    (lib.filter === 'all' || (lib.filter === 'done') === isDone(b) && (lib.filter !== 'reading' || (b.progress?.pct || 0) > 0)));
+  if (lib.sort === 'title') list.sort((a, b) => a.title.localeCompare(b.title));
+  if (lib.sort === 'author') list.sort((a, b) => (a.author || '~').localeCompare(b.author || '~'));
+  if (lib.sort === 'added') list.sort((a, b) => b.added - a.added);
+  return list;
+}
+$('#lib-q').oninput = (e) => { lib.q = e.target.value; drawGrid(); };
+$('#lib-sort').onchange = (e) => { lib.sort = e.target.value; drawGrid(); };
+$$('#lib-filter button').forEach((b) => (b.onclick = () => {
+  lib.filter = b.dataset.f;
+  $$('#lib-filter button').forEach((x) => x.classList.toggle('on', x === b));
+  drawGrid();
+}));
+$('#stats-line').onclick = () => extras.statsSheet();
+
 async function loadBooks() {
   state.books = (await db.all('books')).sort((a, b) => (b.progress?.at || b.added) - (a.progress?.at || a.added));
 }
 
 async function renderLibrary() {
   await loadBooks();
-  const grid = $('#grid');
-  grid.replaceChildren();
   $('#empty').hidden = state.books.length > 0;
+  $('#lib-tools').hidden = !state.books.length;
+  $('#stats-line').textContent = extras.statsLine();
   for (const b of state.books) {
     try {
       const lp = JSON.parse(localStorage.getItem('prog:' + b.id) || 'null');
       if (lp && (!b.progress || lp.at > (b.progress.at || 0))) b.progress = lp;
     } catch {}
+  }
+  drawGrid();
+  updateMini();
+}
+
+function drawGrid() {
+  const grid = $('#grid');
+  const list = visibleBooks();
+  grid.replaceChildren();
+  if (!list.length && state.books.length) grid.append(h('p', { class: 'muted' }, 'No books match.'));
+  for (const b of list) {
     const pct = Math.round(b.progress?.pct || 0);
     grid.append(
       h('div', { class: 'card' },
@@ -100,14 +150,13 @@ async function renderLibrary() {
         h('div', { class: 'meta' },
           h('div', { class: 'meta-text' },
             h('b', {}, b.title),
-            h('span', {}, b.author || (pct ? `${pct}%` : 'New')),
+            h('span', {}, [isDone(b) ? '✓ Finished' : pct ? `${pct}%` : 'New', b.author].filter(Boolean).join(' · ')),
           ),
           h('button', { class: 'more', 'aria-label': 'Options', onclick: () => bookMenu(b) }, '⋯'),
         ),
       ),
     );
   }
-  updateMini();
 }
 
 async function freshBook(b) {
@@ -117,6 +166,7 @@ async function freshBook(b) {
 }
 
 function bookMenu(b) {
+  const inPlayer = state.current?.id === b.id && !$('#v-player').hidden;
   const langSel = h('select', { onchange: async (e) => {
     const fb = await freshBook(b);
     fb.lang = e.target.value; await db.put('books', fb);
@@ -126,6 +176,9 @@ function bookMenu(b) {
   openSheet(
     h('h3', {}, b.title),
     h('button', { class: 'sheet-btn primary', onclick: () => historySheet(b) }, '🕘 Listening history'),
+    h('button', { class: 'sheet-btn', onclick: () => extras.bookmarksSheet(b) }, '🔖 Bookmarks'),
+    inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.searchSheet(b) }, '🔍 Search in book') : null,
+    inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.readerSheet() }, 'Aa Text & appearance') : null,
     h('label', { class: 'row' }, h('span', {}, 'Book language'), langSel),
     h('button', { class: 'sheet-btn', onclick: async () => {
       if (!confirm('Start this book from the beginning?')) return;
@@ -140,7 +193,7 @@ function bookMenu(b) {
       if (!confirm(`Delete "${b.title}"? This cannot be undone.`)) return;
       if (state.current?.id === b.id) { player.stop(); state.current = null; }
       await db.del('books', b.id); await db.del('content', b.id); await db.delPrefix('audio', b.id + '|');
-      await db.del('kv', 'prog:' + b.id); await db.del('kv', 'hist:' + b.id);
+      await db.del('kv', 'prog:' + b.id); await db.del('kv', 'hist:' + b.id); await db.del('kv', 'bm:' + b.id);
       try { localStorage.removeItem('prog:' + b.id); localStorage.removeItem('hist:' + b.id); } catch {}
       closeSheet(); renderLibrary(); toast('Book deleted');
     } }, '🗑 Delete book'),
@@ -159,35 +212,37 @@ async function historySheet(b) {
     h('h3', {}, 'Listening history'),
     hist.length ? h('p', { class: 'muted' }, 'Saved each time playback stops. Tap one to continue from there.')
       : h('p', { class: 'muted' }, 'No history yet. It fills up as you pause, change chapters or close the app.'),
-    h('div', { class: 'chlist' }, hist.map((e) => h('button', { class: 'chitem hist', onclick: async () => {
-      closeSheet();
-      if (state.current?.id !== b.id) { location.hash = '#/book/' + encodeURIComponent(b.id); await new Promise((r) => setTimeout(r, 400)); }
-      await player.gotoPosition(e.ch, e.sent, false);
-      highlight(true); updatePlayerUi();
-      toast(`Moved to chapter ${e.ch + 1}. Tap ▶︎ to continue.`);
-    } },
+    h('div', { class: 'chlist' }, hist.map((e) => h('button', { class: 'chitem hist', onclick: () => goTo(b, e.ch, e.sent) },
       h('span', { class: 'num' }, `${Math.round(e.pct || 0)}%`),
       h('span', {}, h('b', {}, `Ch ${e.ch + 1} · ${fmt(e.at)}`), h('br'), h('small', { class: 'muted' }, `“${e.text}…”`)),
     ))),
   );
 }
 
+/** İçe aktarılan kitabı kütüphaneye yazar. */
+async function saveBook(res, extra = {}) {
+  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+  const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random())).replace(/\|/g, '');
+  const chapterChars = res.chapters.map((c) => c.paragraphs.reduce((n, p) => n + p.length + 1, 0));
+  await db.put('content', { id, chapters: res.chapters });
+  await db.put('books', {
+    id, title: res.title, author: res.author, lang: res.lang, format: res.format, cover: res.cover,
+    added: Date.now(), chapterTitles: res.chapters.map((c) => c.title), chapterChars,
+    totalChars: chapterChars.reduce((a, b) => a + b, 0), progress: null, ...extra,
+  });
+  await loadBooks();
+}
+
+const discover = initDiscover({ h, toast, state, saveBook, openBook: (id) => (location.hash = '#/book/' + encodeURIComponent(id)) });
+
 $('#file').addEventListener('change', async (e) => {
   const files = [...e.target.files];
   e.target.value = '';
-  if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   for (const f of files) {
     try {
       toast(`Adding ${f.name}…`, 0);
       const res = await importFile(f, (m) => toast(`${f.name}: ${m}`, 0));
-      const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random())).replace(/\|/g, '');
-      const chapterChars = res.chapters.map((c) => c.paragraphs.reduce((n, p) => n + p.length + 1, 0));
-      await db.put('content', { id, chapters: res.chapters });
-      await db.put('books', {
-        id, title: res.title, author: res.author, lang: res.lang, format: res.format, cover: res.cover,
-        added: Date.now(), chapterTitles: res.chapters.map((c) => c.title), chapterChars,
-        totalChars: chapterChars.reduce((a, b) => a + b, 0), progress: null,
-      });
+      await saveBook(res);
       toast(`✓ Added ${res.title} (${res.chapters.length} chapters, ${fmtLang(res.lang)})`);
     } catch (err) {
       console.error(err);
@@ -274,9 +329,11 @@ function updatePlayerUi() {
   playBtn.classList.toggle('busy', !!player.waiting);
   $('#p-chapter').textContent = `${player.ch + 1}/${player.content.chapters.length} · ${player.content.chapters[player.ch].title}`;
   const pct = player.progressPct();
-  $('#p-pct').textContent = `${pct.toFixed(1)}% read`;
+  const left = player.timeLeft();
+  $('#p-pct').textContent = player.finished ? '✓ Finished · 100%'
+    : `${pct.toFixed(1)}% · ${fmtDuration(left.chapter)} left in chapter · ${fmtDuration(left.book)} in book`;
   $('#pbar-fill').style.width = pct + '%';
-  $('#c-speed').textContent = `${state.settings.speed || 1}×`;
+  $('#c-speed').textContent = `${player.speed}×`;
   const eng = ENGINES[state.settings.engine || 'piper'];
   $('#p-engine').textContent = `🔊 ${eng.name}`;
   const prep = $('#c-prepare');
@@ -330,10 +387,13 @@ $('#c-words').onclick = () => {
 
 $('#c-speed').onclick = () => {
   const speeds = [0.75, 0.85, 0.9, 1, 1.1, 1.25, 1.4, 1.6, 1.8, 2];
+  const val = h('b', {}, player.speed + '×');
   openSheet(h('h3', {}, 'Reading speed'), h('div', { class: 'pills' }, speeds.map((s) =>
-    h('button', { class: 'pill' + ((state.settings.speed || 1) === s ? ' on' : ''), onclick: async () => {
-      state.settings.speed = s; await saveSettings(state.settings); player.setSpeed(s); closeSheet();
-    } }, s + '×'))));
+    h('button', { class: 'pill' + (player.speed === s ? ' on' : ''), onclick: () => { player.setSpeed(s); closeSheet(); } }, s + '×'))),
+    h('label', { class: 'row' }, h('span', {}, 'Fine tune'), val),
+    h('input', { type: 'range', min: 0.5, max: 2.5, step: 0.05, value: player.speed,
+      oninput: (e) => { val.textContent = Number(e.target.value) + '×'; }, onchange: (e) => player.setSpeed(Number(e.target.value)) }),
+    h('p', { class: 'muted' }, 'Saved for this book only.'));
 };
 
 $('#c-sleep').onclick = () => {
@@ -350,6 +410,7 @@ $('#c-chapters').onclick = () => {
   requestAnimationFrame(() => list.querySelector('.on')?.scrollIntoView({ block: 'center' }));
 };
 
+$('#c-bookmark').onclick = () => extras.bookmarksSheet(state.current);
 $('#p-menu').onclick = () => bookMenu(state.current);
 
 /* ---------- Metne dokunma: cümle veya kelime ---------- */
@@ -368,6 +429,7 @@ $('#reader').addEventListener('click', (e) => {
     openSheet(
       h('p', { class: 'quote' }, sentence),
       h('button', { class: 'sheet-btn primary', onclick: () => { closeSheet(); player.jumpToSentence(i, true); } }, '▶︎ Read from here'),
+      h('button', { class: 'sheet-btn', onclick: () => { closeSheet(); extras.addBookmark(i); } }, '🔖 Bookmark'),
       lang !== target ? sentenceTranslateBtn(sentence, lang, target) : null,
     );
   }
@@ -438,9 +500,11 @@ async function renderWords() {
   sel.onchange = renderWords;
   const list = words.filter((w) => sel.value === 'all' || w.lang === sel.value);
   $('#w-count').textContent = `${list.length} words`;
+  $('#w-practice').hidden = !list.length;
+  $('#w-practice').onclick = () => extras.practice(sel.value);
   const box = $('#w-list');
   box.replaceChildren();
-  if (!list.length) box.append(h('p', { class: 'muted' }, 'No words yet. Turn on "Aa Word mode" in the player and tap a word.'));
+  if (!list.length) box.append(h('p', { class: 'muted' }, 'No words yet. Turn on "Aa Words" in the player and tap a word.'));
   for (const w of list) {
     box.append(h('div', { class: 'witem' },
       h('div', { class: 'wtop' }, h('b', {}, w.word), h('span', {}, w.translation || ''),
@@ -471,7 +535,9 @@ const SAMPLES = {
 };
 
 let settingsLang = null;
+let testReady = null; // üretilmiş ama iOS'un çaldırmadığı test sesi
 async function renderSettings() {
+  testReady = null;
   const s = state.settings;
   const engId = s.engine || 'piper';
   const eng = ENGINES[engId];
@@ -552,7 +618,9 @@ async function renderSettings() {
     h('h3', {}, 'Playback'),
     h('div', { class: 'card-box' },
       h('label', { class: 'row' }, h('span', {}, 'Pause when car / Bluetooth / headphones disconnect'),
-        h('input', { type: 'checkbox', checked: s.pauseOnDeviceChange !== false, onchange: async (e) => { s.pauseOnDeviceChange = e.target.checked; await saveSettings(s); } }))),
+        h('input', { type: 'checkbox', checked: s.pauseOnDeviceChange !== false, onchange: async (e) => { s.pauseOnDeviceChange = e.target.checked; await saveSettings(s); } })),
+      h('label', { class: 'row' }, h('span', {}, 'Smart rewind: go back a few seconds after a long pause'),
+        h('input', { type: 'checkbox', checked: s.smartRewind !== false, onchange: async (e) => { s.smartRewind = e.target.checked; await saveSettings(s); } }))),
     h('h3', {}, 'Word mode'),
     h('div', { class: 'card-box' }, h('label', { class: 'field' }, h('span', {}, 'Translate to'), targetSel)),
     h('h3', {}, 'Storage'),
@@ -561,7 +629,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.4 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
@@ -597,26 +665,46 @@ function toneField(cfg, save) {
 }
 
 const testAudio = new Audio();
+const testSilence = URL.createObjectURL(silentWav(500));
+
+/**
+ * iOS sesi yalnızca dokunma anında başlatır. Yavaş motorlarda (Piper, OpenAI, Gemini…) ses hazır olduğunda
+ * dokunma izni çoktan bitmiş olur; bu yüzden aynı ses öğesini dokunma anında sessizlikle açıp canlı tutuyoruz.
+ */
 async function testVoice(engId, lang, btn) {
   const eng = ENGINES[engId];
   const s = state.settings;
-  const voice = { ...voicePrefs(s, engId, lang) };
-  const text = SAMPLES[lang] || SAMPLES.en;
-  if (engId === 'system') primeSpeech(); // dokunma anında, beklemeden önce
+  if (player.playing) player.pause();
+  if (testReady) {
+    const url = testReady; testReady = null;
+    btn.textContent = '▶︎ Test voice';
+    testAudio.loop = false; testAudio.src = url;
+    testAudio.play().catch((e) => toast('⚠︎ ' + e.message, 6000));
+    return;
+  }
+  const ctx = { cfg: s[engId] || {}, voice: { ...voicePrefs(s, engId, lang) }, lang, speed: s.speed || 1,
+    onDownload: (p) => { if (p?.total) btn.textContent = `Downloading voice ${Math.round((p.loaded / p.total) * 100)}%`; } };
+  const chunk = { text: SAMPLES[lang] || SAMPLES.en, dlg: false, pauseAfter: 0 };
   btn.disabled = true; btn.textContent = 'Preparing…';
+  let label = '▶︎ Test voice';
   try {
-    if (!voice.main) { const v = await eng.voices(lang, s[engId] || {}); voice.main = v[0]?.id; }
-    const ctx = { cfg: s[engId] || {}, voice, lang, speed: s.speed || 1,
-      onDownload: (p) => { if (p?.total) btn.textContent = `Downloading voice ${Math.round((p.loaded / p.total) * 100)}%`; } };
-    const chunk = { text, dlg: false, pauseAfter: 0 };
-    if (eng.speak) { speechSynthesis.cancel(); await eng.speak(chunk, ctx); }
-    else {
-      testAudio.src = URL.createObjectURL(await eng.synth(chunk, ctx));
-      testAudio.playbackRate = s.speed || 1;
-      await testAudio.play();
+    if (eng.speak) {
+      // await yok: konuşma dokunma anında başlamalı. Boşuna cancel() da iOS'ta sonraki konuşmayı yutabiliyor.
+      if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+      await eng.speak(chunk, ctx);
+    } else {
+      testAudio.loop = true; testAudio.src = testSilence; testAudio.playbackRate = 1;
+      testAudio.play().catch(() => {});
+      if (!ctx.voice.main) ctx.voice.main = (await eng.voices(lang, ctx.cfg))[0]?.id;
+      const url = URL.createObjectURL(await eng.synth(chunk, ctx));
+      testAudio.loop = false; testAudio.src = url; testAudio.playbackRate = ctx.speed;
+      try { await testAudio.play(); } catch (e) {
+        if (e.name !== 'NotAllowedError') throw e;
+        testReady = url; label = '▶︎ Ready: tap to listen';
+      }
     }
-  } catch (err) { toast('⚠︎ ' + err.message, 6000); }
-  btn.disabled = false; btn.textContent = '▶︎ Test voice';
+  } catch (err) { testAudio.loop = false; testAudio.pause(); toast('⚠︎ ' + err.message, 9000); }
+  btn.disabled = false; btn.textContent = label;
 }
 
 /* ---------- Uygulamadan çıkarken kaydet ---------- */
@@ -628,6 +716,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 (async function init() {
   state.settings = await getSettings();
   if (!state.settings.engine) { state.settings.engine = 'piper'; state.settings.targetLang = 'tr'; state.settings.speed = 1; await saveSettings(state.settings); }
+  extras.applyReader();
   route();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

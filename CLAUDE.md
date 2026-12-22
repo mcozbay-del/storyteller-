@@ -30,19 +30,26 @@ the chosen book aloud with an expressive narrator, through a media player he can
 | `js/zip.js` | Minimal ZIP reader using `DecompressionStream('deflate-raw')` |
 | `js/db.js` | IndexedDB stores: `books`, `content`, `audio` (cache), `words`, `kv` (settings, `prog:ID`, `hist:ID`) |
 | `js/dict.js` | MyMemory translation (free, no key), word list, CSV |
+| `js/stats.js` | Listening time per day (localStorage `stats`), streak |
+| `js/extras.js` | Bookmarks (`kv` `bm:ID`), search in book, reader appearance, word flashcards (Leitner), stats sheet |
+| `js/discover.js` | Free book finder (`#/discover`): Project Gutenberg items on archive.org |
 | `sw.js` | Service worker: network-first app shell, cache-first jsDelivr |
 
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.3.0`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.4.0`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
+  - The Settings voice test must start `testAudio` (silent loop) inside the tap, then swap the source; otherwise slow engines are blocked.
   - While the next chunk is generating, a silent loop keeps the audio session alive.
   - The audio `pause` event from the system (car/Bluetooth disconnect, calls) must stop playback. Our own pauses are counted in `ownPauses`.
 - **Progress is saved in three places:** localStorage `prog:ID`, IDB `kv` `prog:ID`, and the book record every ~20 s. On open, the newest wins. Don't remove the localStorage copy: it fixed progress loss when iOS killed the app in the background.
 - **Listening history:** the last 20 positions, written on pause, chapter change and app hide.
+- **Shared origin:** other apps of the owner (e.g. nieuws-b1) live on the same `github.io` origin and share Cache Storage. Only delete our own caches (`vX.Y.Z`).
+- **Free books / CORS:** archive.org sends no CORS header for `.epub` or `.zip` files, but does for `.txt` and for files *inside* a zip (`…/ID-h.zip/ID-h%2FID-h.htm`). So the finder imports the HTML/TXT edition.
+- **Speed is per book** (`book.speed`, falls back to `settings.speed`).
 - Keep the app working offline for already-imported books.
 - Test with a headless browser at iPhone size (390×844) where possible. Engines can be mocked by patching `ENGINES.piper.synth` to return `silentWav()`.
 
@@ -52,8 +59,13 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.2: iPhone voice start fix; Azure region normalising and clear errors
 - v1.3: reliable progress saving, pause on audio-device change, listening history
 
+- v1.4: 100% at the end of a book, voice test fix and clearer engine errors, free book finder, bookmarks, search, reader themes, per-book speed, smart rewind, time left, library filters, listening stats, word flashcards
+
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).
+- Tapping the lock-screen player opens another home-screen web app (Nieuws B1). Reported by other developers as an iOS bug (Apple FB25262874); no known fix from web code.
+- v1.4 voice test fix is not yet confirmed on a real iPhone.
+- Piper library (vits-web) builds a new model session per sentence and needs OPFS `createWritable`; possible memory/re-download problem on iPhone.
 - Azure works for him now (confirmed Dec 2026).
 - PDF chapter detection quality on real books.
-- Ideas not yet requested: bookmarks, per-book speed, better Piper voice defaults, flashcards for saved words.
+- Ideas not yet requested: better Piper voice defaults, backup/restore.
