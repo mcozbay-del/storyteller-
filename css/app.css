@@ -246,3 +246,4 @@ mark { background: var(--hl); color: var(--accent); }
 .dmore h3 { font-family: var(--serif); margin: 26px 0 4px; }
 .dlink { display: block; padding: 12px 14px; margin: 8px 0; border-radius: 12px; background: var(--bg2); border: 1px solid var(--line); color: var(--text); text-decoration: none; }
 .dlink small { display: block; color: var(--muted); margin-top: 2px; }
+.dicon { width: 46px; height: 68px; flex: none; display: grid; place-items: center; font-size: 26px; border-radius: 4px; background: var(--bg3); }

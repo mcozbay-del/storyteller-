@@ -1,6 +1,7 @@
 // Ücretsiz kitap bulucu: telifsiz Project Gutenberg kitapları, Internet Archive üzerinden.
 // EPUB dosyaları tarayıcıya kapalı (CORS yok); aynı kitabın HTML/TXT sürümü açık, o yüzden içe aktarma onlardan yapılır.
 import { importGutenberg } from './importers.js';
+import { searchTr, downloadTr } from './vikikaynak.js';
 import { LANGS } from './text.js';
 
 const IA = 'https://archive.org';
@@ -25,7 +26,8 @@ async function getJson(url) {
   return res.json();
 }
 
-export async function searchFree(query, lang, page = 1) {
+export async function searchFree(query, lang, page = 1, onStatus) {
+  if (lang === 'tr') return searchTr(query, page, onStatus);
   const words = query.normalize('NFC').match(/[\p{L}\p{N}\p{M}]+/gu) || [];
   const q = ['collection:gutenberg', 'mediatype:texts', `language:(${IA_LANG[lang]})`,
     ...words.map((w) => `(title:"${w}" OR creator:"${w}")`)].join(' AND ');
@@ -35,12 +37,14 @@ export async function searchFree(query, lang, page = 1) {
   const { response } = await getJson(`${IA}/advancedsearch.php?${p}`);
   return {
     total: response.numFound, more: response.numFound > page * PAGE,
-    books: response.docs.map((d) => ({ id: d.identifier, title: String([d.title].flat()[0]), author: cleanAuthor(d.creator) })),
+    books: response.docs.map((d) => ({ id: d.identifier, title: String([d.title].flat()[0]), author: cleanAuthor(d.creator),
+      cover: `${IA}/services/img/${encodeURIComponent(d.identifier)}`, url: `${IA}/details/${encodeURIComponent(d.identifier)}` })),
   };
 }
 
 /** Kitabı indirir ve içe aktarma sonucuna çevirir. */
 export async function downloadFree(b, lang, onStatus) {
+  if (lang === 'tr') return downloadTr(b, onStatus);
   onStatus('Looking up files…');
   const meta = await getJson(`${IA}/metadata/${encodeURIComponent(b.id)}`);
   const names = (meta.files || []).map((f) => f.name);
@@ -72,7 +76,7 @@ export function initDiscover({ h, toast, state, saveBook, openBook }) {
   function moreSites(lang) {
     const L = [];
     if (lang === 'nl') L.push(link('DBNL', 'https://www.dbnl.org/', 'Dutch literature; many titles as EPUB'));
-    if (lang === 'tr') L.push(link('Vikikaynak', 'https://tr.wikisource.org/', 'Turkish public-domain texts; can be exported as EPUB'));
+    if (lang === 'tr') L.push(link('Vikikaynak', 'https://tr.wikisource.org/', 'Browse all Turkish texts on the site'));
     if (lang === 'en') L.push(link('Standard Ebooks', 'https://standardebooks.org/ebooks', 'Beautifully edited English classics; choose “Compatible epub”'));
     L.push(link('Project Gutenberg', 'https://www.gutenberg.org/', 'The full, newest catalogue; choose EPUB'));
     return h('div', { class: 'dmore' }, h('h3', {}, 'More free books'),
@@ -96,9 +100,9 @@ export function initDiscover({ h, toast, state, saveBook, openBook }) {
       btn.disabled = false;
     };
     return h('div', { class: 'drow' },
-      h('img', { src: `${IA}/services/img/${encodeURIComponent(b.id)}`, alt: '', loading: 'lazy' }),
+      b.cover ? h('img', { src: b.cover, alt: '', loading: 'lazy' }) : h('span', { class: 'dicon' }, b.category ? '📚' : '📄'),
       h('div', { class: 'dtext' }, h('b', {}, b.title), h('span', { class: 'muted' }, b.author),
-        h('a', { href: `${IA}/details/${encodeURIComponent(b.id)}`, target: '_blank', rel: 'noopener' }, 'Download file ↗'), status),
+        h('a', { href: b.url, target: '_blank', rel: 'noopener' }, b.cover ? 'Download file ↗' : 'View on Vikikaynak ↗'), status),
       btn);
   }
 
@@ -107,13 +111,13 @@ export function initDiscover({ h, toast, state, saveBook, openBook }) {
     const list = $('d-list'), info = $('d-info'), more = $('d-more');
     if (reset) { cur.page = 1; list.replaceChildren(); $('d-sites').replaceChildren(moreSites(cur.lang)); }
     more.hidden = true;
-    if (!IA_LANG[cur.lang]) { info.textContent = `The built-in catalogue has no ${LANGS[cur.lang]} books. Try the sites below.`; return; }
+    if (cur.lang !== 'tr' && !IA_LANG[cur.lang]) { info.textContent = `The built-in catalogue has no ${LANGS[cur.lang]} books. Try the sites below.`; return; }
     info.textContent = 'Searching…';
     try {
-      const r = await searchFree(cur.q, cur.lang, cur.page);
+      const r = await searchFree(cur.q, cur.lang, cur.page, (m) => { if (mine === seq) info.textContent = m; });
       if (mine !== seq) return; // daha yeni bir arama var
       list.append(...r.books.map(row));
-      info.textContent = r.total ? `${r.total} free books` : 'Nothing found. Try fewer words or another language.';
+      info.textContent = r.total ? `${r.total} free books` : r.books.length || cur.page > 1 ? 'Free Turkish texts from Vikikaynak. 📚 adds a whole collection as one book.' : 'Nothing found. Try fewer words or another language.';
       more.hidden = !r.more;
     } catch (e) { if (mine === seq) info.textContent = '⚠︎ ' + e.message; }
   }

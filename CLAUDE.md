@@ -33,12 +33,13 @@ the chosen book aloud with an expressive narrator, through a media player he can
 | `js/stats.js` | Listening time per day (localStorage `stats`), streak |
 | `js/extras.js` | Bookmarks (`kv` `bm:ID`), search in book, reader appearance, word flashcards (Leitner), stats sheet |
 | `js/discover.js` | Free book finder (`#/discover`): Project Gutenberg items on archive.org |
+| `js/vikikaynak.js` | Turkish source for the finder: tr.wikisource.org API; whole collections/chapters in one `action=parse` call (low rate limit, honour `Retry-After`) |
 | `sw.js` | Service worker: network-first app shell, cache-first jsDelivr |
 
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.4.0`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.5.0`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -60,6 +61,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.3: reliable progress saving, pause on audio-device change, listening history
 
 - v1.4: 100% at the end of a book, voice test fix and clearer engine errors, free book finder, bookmarks, search, reader themes, per-book speed, smart rewind, time left, library filters, listening stats, word flashcards
+- v1.5: Turkish books in the free book finder (Vikikaynak). Z-Library was requested and declined (unlicensed copies)
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

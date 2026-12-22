@@ -339,27 +339,32 @@ function trimGutenberg(paras) {
   if (end < 0) end = paras.length;
   return paras.slice(start + 1, end);
 }
+const MARK = '\u0001';
+function markHeadings(root) { root.querySelectorAll('h1, h2, h3').forEach((e) => e.prepend(MARK)); }
+function splitByHeadings(paras, firstTitle) {
+  const chapters = [];
+  let cur = { title: firstTitle, paragraphs: [], body: false };
+  for (const p of paras) {
+    const heading = p.startsWith(MARK);
+    const t = p.replaceAll(MARK, '').trim();
+    if (!t) continue;
+    if (heading) {
+      if (cur.body) { chapters.push(cur); cur = { title: t, paragraphs: [], body: false }; }
+      cur.title = t.slice(0, 120); // art arda başlıklarda ("CARMEN" + "I.") sonuncusu bölüm adı olur
+    } else cur.body = true;
+    cur.paragraphs.push(t);
+  }
+  if (cur.paragraphs.length) chapters.push(cur);
+  return chapters.map(({ title, paragraphs }) => ({ title, paragraphs }));
+}
 export async function importGutenberg(buf, kind, meta) {
   const text = decodeText(buf);
   let chapters = [];
   if (kind === 'html') {
     const doc = new DOMParser().parseFromString(text, 'text/html');
     doc.querySelectorAll('.pagenum, .pageno, .pagebreak, .fnanchor').forEach((e) => e.remove());
-    const MARK = '\u0001';
-    doc.querySelectorAll('h1, h2, h3').forEach((e) => e.prepend(MARK));
-    let cur = { title: 'Beginning', paragraphs: [], body: false };
-    for (const p of trimGutenberg(extractParagraphs(doc.body))) {
-      const heading = p.startsWith(MARK);
-      const t = p.replaceAll(MARK, '').trim();
-      if (!t) continue;
-      if (heading) {
-        if (cur.body) { chapters.push(cur); cur = { title: t, paragraphs: [], body: false }; }
-        cur.title = t.slice(0, 120); // art arda başlıklarda ("CARMEN" + "I.") sonuncusu bölüm adı olur
-      } else cur.body = true;
-      cur.paragraphs.push(t);
-    }
-    if (cur.paragraphs.length) chapters.push(cur);
-    chapters = chapters.map(({ title, paragraphs }) => ({ title, paragraphs }));
+    markHeadings(doc);
+    chapters = splitByHeadings(trimGutenberg(extractParagraphs(doc.body)), 'Beginning');
     if (chapters.length === 1 && chapters[0].paragraphs.length > 120) chapters = splitParts(chapters[0].paragraphs);
   } else {
     chapters = importTxt(trimGutenberg(text.replace(/\r/g, '').split(/\n\s*\n/)).join('\n\n')).chapters;
@@ -367,6 +372,49 @@ export async function importGutenberg(buf, kind, meta) {
   chapters = chapters.filter((c) => c.paragraphs.join('').trim());
   if (chapters.reduce((n, c) => n + c.paragraphs.join(' ').length, 0) < 1000) throw new Error('No readable text found.');
   return { ...meta, chapters, format: kind, cover: await placeholderCover(meta.title, meta.author) };
+}
+/** Sondaki kaynakça ve telif notu okunmasın. */
+function trimWiki(paras) {
+  const isHead = (p) => p.startsWith(MARK) && /^(Kaynakça|Kaynak(lar)?|Dipnot(lar)?|Notlar|Dış bağlantılar)\b/i.test(p.replaceAll(MARK, '').trim());
+  const isNote = (p) => /^(Kaynakça|Kaynak)\s*:?$|kamu malı|koruma süresi|telif hakk?[ıl]/i.test(p.replaceAll(MARK, ''));
+  const tail = Math.max(0, paras.length - 8);
+  let cut = paras.findIndex((p, i) => isHead(p) || (i >= tail && isNote(p)));
+  if (cut < 0) cut = paras.length;
+  return paras.slice(0, cut);
+}
+
+/* ---------------- Vikikaynak: her .st-ch bir sayfa (bölüm veya hikâye) ---------------- */
+export async function importWikisource(htmls, { title, lang, root }) {
+  const chapters = [];
+  const authors = new Set();
+  for (const html of htmls) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const sections = [...doc.querySelectorAll('.st-ch')];
+    for (const el of sections) {
+      const name = el.getAttribute('title');
+      const a = el.querySelector('#header_author_text')?.textContent.trim();
+      if (a) authors.add(a);
+      el.querySelectorAll('.noprint, .ws-noexport, .licenseContainer, .licensetpl, .reference, .references, .mw-editsection, .pagenum, .toc, .error').forEach((x) => x.remove());
+      markHeadings(el);
+      const paras = trimWiki(extractParagraphs(el));
+      const isRoot = name === root;
+      if (isRoot && sections.length > 1 && paras.join(' ').length < 1500) continue; // yalnızca içindekiler sayfası
+      const short = name.startsWith(root + '/') ? name.slice(root.length + 1) : name;
+      if (isRoot) { chapters.push(...splitByHeadings(paras, short)); continue; }
+      const text = paras.map((p) => p.replaceAll(MARK, '').trim()).filter(Boolean);
+      if (text.join('').length < 40) continue;
+      chapters.push({ title: short, paragraphs: text[0] === short ? text : [short, ...text] });
+    }
+  }
+  if (chapters.reduce((n, c) => n + c.paragraphs.join(' ').length, 0) < 200) throw new Error('This page has no readable text.');
+  // Bölümsüz uzun roman: gezinme ve "Prepare chapter" için parçalara ayır
+  for (let i = chapters.length - 1; i >= 0; i--) {
+    const c = chapters[i];
+    if (c.paragraphs.length <= 120 || c.paragraphs.join(' ').length < 60000) continue;
+    chapters.splice(i, 1, ...splitParts(c.paragraphs).map((x) => (chapters.length > 1 ? { ...x, title: `${c.title} · ${x.title}` } : x)));
+  }
+  const author = authors.size === 1 ? [...authors][0] : '';
+  return { title, author, lang, chapters, format: 'html', cover: await placeholderCover(title, author) };
 }
 function splitParts(all) {
   const out = [];
