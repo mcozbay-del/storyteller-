@@ -53,3 +53,38 @@ export async function getSettings() {
 export async function saveSettings(s) {
   await db.put('kv', s, 'settings');
 }
+
+/* ---------- Kitap bilgileri (ad, yazar, dil, hız, kapak) ----------
+ * Kitap kaydı kapak görselini de taşır; iOS bu büyük kaydı yeniden yazarken kaybedebiliyor.
+ * Kullanıcının değiştirdiği alanlar bu yüzden ayrıca küçük kayıtlarda durur ve okurken kitabın üzerine uygulanır. */
+const metaLocal = (id) => { try { return JSON.parse(localStorage.getItem('meta:' + id) || 'null'); } catch { return null; } };
+
+/** Alanları kalıcı yazar; hiçbir yere yazılamazsa hata verir. */
+export async function saveMeta(id, patch) {
+  const now = Date.now();
+  let ok = false;
+  const local = { ...(metaLocal(id) || {}), ...patch, at: now };
+  try { localStorage.setItem('meta:' + id, JSON.stringify(local)); ok = true; } catch {}
+  try { await db.put('kv', { ...((await db.get('kv', 'meta:' + id)) || {}), ...patch, at: now }, 'meta:' + id); ok = true; } catch (e) { console.warn(e); }
+  if (!ok) throw new Error('Could not save. The phone storage may be full.');
+}
+
+export async function applyMeta(book) {
+  if (!book) return book;
+  const [kv, cover] = await Promise.all([db.get('kv', 'meta:' + book.id), db.get('kv', 'cover:' + book.id)].map((p) => p.catch(() => null)));
+  const [a, b] = [kv, metaLocal(book.id)].sort((x, y) => (x?.at || 0) - (y?.at || 0)); // yeni olan üstte
+  const { at, ...meta } = { ...a, ...b };
+  Object.assign(book, meta);
+  if (cover) book.cover = new Blob([cover.data], { type: cover.type });
+  return book;
+}
+
+/** Kapak düz bayt olarak saklanır (iOS'ta Blob kayıtları sorun çıkarabiliyor). */
+export async function saveCover(id, blob) {
+  await db.put('kv', { data: await blob.arrayBuffer(), type: blob.type }, 'cover:' + id);
+}
+
+export async function deleteMeta(id) {
+  try { localStorage.removeItem('meta:' + id); } catch {}
+  await db.del('kv', 'meta:' + id); await db.del('kv', 'cover:' + id);
+}

@@ -1,4 +1,4 @@
-import { db, getSettings, saveSettings } from './db.js';
+import { db, getSettings, saveSettings, saveMeta, applyMeta, saveCover, deleteMeta } from './db.js';
 import { importFile, placeholderCover } from './importers.js';
 import { Player } from './player.js';
 import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } from './engines.js';
@@ -115,7 +115,7 @@ $$('#lib-filter button').forEach((b) => (b.onclick = () => {
 $('#stats-line').onclick = () => extras.statsSheet();
 
 async function loadBooks() {
-  state.books = (await db.all('books')).sort((a, b) => (b.progress?.at || b.added) - (a.progress?.at || a.added));
+  state.books = (await Promise.all((await db.all('books')).map(applyMeta))).sort((a, b) => (b.progress?.at || b.added) - (a.progress?.at || a.added));
 }
 
 async function renderLibrary() {
@@ -162,7 +162,7 @@ function drawGrid() {
 async function freshBook(b) {
   // Oynatıcıdaki kitap en güncel olanıdır; değilse veritabanından yeniden oku (eski kopyayla ilerlemeyi ezme)
   if (state.current?.id === b.id) return state.current;
-  return (await db.get('books', b.id)) || b;
+  return (await applyMeta(await db.get('books', b.id))) || b;
 }
 
 function bookMenu(b) {
@@ -187,7 +187,7 @@ function bookMenu(b) {
       if (!confirm(`Delete "${b.title}"? This cannot be undone.`)) return;
       if (state.current?.id === b.id) { player.stop(); state.current = null; }
       await db.del('books', b.id); await db.del('content', b.id); await db.delPrefix('audio', b.id + '|');
-      await db.del('kv', 'prog:' + b.id); await db.del('kv', 'hist:' + b.id); await db.del('kv', 'bm:' + b.id);
+      await db.del('kv', 'prog:' + b.id); await db.del('kv', 'hist:' + b.id); await db.del('kv', 'bm:' + b.id); await deleteMeta(b.id);
       try { localStorage.removeItem('prog:' + b.id); localStorage.removeItem('hist:' + b.id); } catch {}
       closeSheet(); renderLibrary(); toast('Book deleted');
     } }, '🗑 Delete book'),
@@ -237,9 +237,12 @@ function editBookSheet(b) {
     try {
       const fb = await freshBook(b);
       const newLang = fb.lang !== lang.value;
-      fb.title = name; fb.author = author.value.trim(); fb.lang = lang.value;
-      if (cover) fb.cover = cover;
-      await db.put('books', fb);
+      const meta = { title: name, author: author.value.trim(), lang: lang.value };
+      // Önce kalıcı küçük kayıtlar; büyük kitap kaydı yazılamasa da bilgiler korunur
+      await saveMeta(fb.id, meta);
+      if (cover) await saveCover(fb.id, cover);
+      Object.assign(fb, meta, cover ? { cover } : null);
+      await db.put('books', fb).catch((e) => console.warn(e));
       if (cover) { const old = state.coverUrls.get(b.id); state.coverUrls.delete(b.id); if (old) URL.revokeObjectURL(old); }
       if (state.current?.id === fb.id) {
         if (newLang) await player.applySettings(state.settings);
@@ -331,7 +334,7 @@ $('#mini').onclick = () => state.current && (location.hash = '#/book/' + encodeU
 async function openBook(id) {
   show('player');
   if (state.current?.id !== id) {
-    const book = await db.get('books', id);
+    const book = await applyMeta(await db.get('books', id));
     const content = await db.get('content', id);
     if (!book || !content) { toast('Book not found'); location.hash = '#/'; return; }
     state.current = book;
@@ -696,7 +699,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.6 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.6.1 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur

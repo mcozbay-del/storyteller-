@@ -40,7 +40,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.6.0`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.6.1`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -48,6 +48,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
   - While the next chunk is generating, a silent loop keeps the audio session alive.
   - The audio `pause` event from the system (car/Bluetooth disconnect, calls) must stop playback. Our own pauses are counted in `ownPauses`.
 - **Progress is saved in three places:** localStorage `prog:ID`, IDB `kv` `prog:ID`, and the book record every ~20 s. On open, the newest wins. Don't remove the localStorage copy: it fixed progress loss when iOS killed the app in the background.
+- **Book details** (title, author, language, speed, cover) are saved with `saveMeta`/`saveCover` in small records (`meta:ID` in localStorage + `kv`, `cover:ID` as bytes) and overlaid by `applyMeta` whenever a book is read. Never rely only on rewriting the `books` record: on the owner's iPhone edits there were lost.
 - **Listening history:** the last 20 positions, written on pause, chapter change and app hide.
 - **Shared origin:** other apps of the owner (e.g. nieuws-b1) live on the same `github.io` origin and share Cache Storage. Only delete our own caches (`vX.Y.Z`).
 - **Free books / CORS:** archive.org sends no CORS header for `.epub` or `.zip` files, but does for `.txt` and for files *inside* a zip (`…/ID-h.zip/ID-h%2FID-h.htm`). So the finder imports the HTML/TXT edition.
@@ -64,6 +65,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.5: Turkish books in the free book finder (Vikikaynak). Z-Library was requested and declined (unlicensed copies)
 - v1.5.1: page numbers in scanned books are no longer shown or read
 - v1.6: edit book details (title, author, language, cover)
+- v1.6.1: edited book details survive closing the app
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

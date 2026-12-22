@@ -1,5 +1,5 @@
 // Medya oynatıcı: parça kuyruğu, önceden üretim, kilit ekranı (Media Session), ±30 sn, hız, uyku zamanlayıcı.
-import { db } from './db.js';
+import { db, saveMeta } from './db.js';
 import { ENGINES, voicePrefs, engineSignature, silentWav, primeSpeech } from './engines.js';
 import { cleanPages, mapSentence } from './clean.js';
 import { addListening } from './stats.js';
@@ -70,6 +70,7 @@ export class Player extends EventTarget {
         book.chapterChars = this.content.chapters.map((c) => c.paragraphs.reduce((n, p) => n + p.length + 1, 0));
         book.totalChars = book.chapterChars.reduce((a, b) => a + b, 0);
         book.cleaned = 1;
+        await saveMeta(book.id, { cleaned: 1, chapterChars: book.chapterChars, totalChars: book.totalChars }).catch(() => {});
         await db.put('books', book).catch(() => {});
       }
       if (!pr.cv) { pr.sent = this.fromRaw(pr.ch || 0, pr.sent || 0); pr.cv = 1; }
@@ -467,7 +468,7 @@ export class Player extends EventTarget {
 
   setSpeed(s) {
     this.book.speed = s;
-    db.put('books', this.book).catch(() => {});
+    saveMeta(this.book.id, { speed: s }).catch(() => {});
     if (this.engine.id !== 'system') {
       this.audio.playbackRate = s;
       this.audio.defaultPlaybackRate = s;
