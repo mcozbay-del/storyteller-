@@ -30,6 +30,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 | `js/zip.js` | Minimal ZIP reader using `DecompressionStream('deflate-raw')` |
 | `js/db.js` | IndexedDB stores: `books`, `content`, `audio` (cache), `words`, `kv` (settings, `prog:ID`, `hist:ID`) |
 | `js/dict.js` | MyMemory translation (free, no key), word list, CSV |
+| `js/clean.js` | Removes page numbers/running headers left in scanned books and rejoins split words. Runs in memory on open; stored content stays raw. Positions saved on cleaned text carry `cv: 1`, older ones go through `player.fromRaw()` |
 | `js/stats.js` | Listening time per day (localStorage `stats`), streak |
 | `js/extras.js` | Bookmarks (`kv` `bm:ID`), search in book, reader appearance, word flashcards (Leitner), stats sheet |
 | `js/discover.js` | Free book finder (`#/discover`): Project Gutenberg items on archive.org |
@@ -39,7 +40,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.5.0`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.5.1`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -59,9 +60,9 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.1: English UI
 - v1.2: iPhone voice start fix; Azure region normalising and clear errors
 - v1.3: reliable progress saving, pause on audio-device change, listening history
-
 - v1.4: 100% at the end of a book, voice test fix and clearer engine errors, free book finder, bookmarks, search, reader themes, per-book speed, smart rewind, time left, library filters, listening stats, word flashcards
 - v1.5: Turkish books in the free book finder (Vikikaynak). Z-Library was requested and declined (unlicensed copies)
+- v1.5.1: page numbers in scanned books are no longer shown or read
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

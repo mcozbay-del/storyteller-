@@ -15,7 +15,7 @@ export function initExtras({ h, openSheet, closeSheet, toast, state, player, goT
   async function addBookmark(sent = player.currentSentence()) {
     // Bekleme sırasında bölüm değişebilir: konumu hemen yakala
     const id = player.book.id;
-    const entry = { id: Date.now(), ch: player.ch, sent, at: Date.now(), pct: player.progressPct(),
+    const entry = { cv: 1, id: Date.now(), ch: player.ch, sent, at: Date.now(), pct: player.progressPct(),
       title: player.content.chapters[player.ch].title, text: (player.sentences[sent]?.t || '').slice(0, 160) };
     const list = await getBookmarks(id);
     if (list.some((b) => b.ch === entry.ch && b.sent === entry.sent)) { toast('Already bookmarked'); return; }
@@ -33,7 +33,7 @@ export function initExtras({ h, openSheet, closeSheet, toast, state, player, goT
         ? h('button', { class: 'sheet-btn primary', onclick: async () => { await addBookmark(); bookmarksSheet(b); } }, '＋ Bookmark this moment') : null,
       list.length ? null : h('p', { class: 'muted' }, 'No bookmarks yet. You can also tap a sentence and choose “Bookmark”.'),
       h('div', { class: 'chlist' }, list.map((e) => h('div', { class: 'bmrow' },
-        h('button', { class: 'chitem', onclick: () => goTo(b, e.ch, e.sent) },
+        h('button', { class: 'chitem', onclick: () => goTo(b, e.ch, e.sent, e.cv || 0) },
           h('span', {}, h('b', {}, `Ch ${e.ch + 1} · ${e.title}`),
             h('small', { class: 'serif muted' }, `“${e.text}”`),
             e.note ? h('small', { class: 'bmnote' }, '✎ ' + e.note) : null)),

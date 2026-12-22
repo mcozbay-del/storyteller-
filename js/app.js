@@ -80,12 +80,12 @@ function coverUrl(book) {
 }
 
 /** Kitapta bir konuma git (gerekirse önce kitabı aç). */
-async function goTo(b, ch, sent) {
+async function goTo(b, ch, sent, cv = 1) {
   closeSheet();
   if (state.current?.id !== b.id) await openBook(b.id);
   const target = '#/book/' + encodeURIComponent(b.id);
   if (location.hash !== target) location.hash = target;
-  await player.gotoPosition(ch, sent, false);
+  await player.gotoPosition(ch, cv ? sent : player.fromRaw(ch, sent), false);
   highlight(true); updatePlayerUi();
   toast(`Moved to chapter ${ch + 1}. Tap ▶︎ to continue.`);
 }
@@ -212,7 +212,7 @@ async function historySheet(b) {
     h('h3', {}, 'Listening history'),
     hist.length ? h('p', { class: 'muted' }, 'Saved each time playback stops. Tap one to continue from there.')
       : h('p', { class: 'muted' }, 'No history yet. It fills up as you pause, change chapters or close the app.'),
-    h('div', { class: 'chlist' }, hist.map((e) => h('button', { class: 'chitem hist', onclick: () => goTo(b, e.ch, e.sent) },
+    h('div', { class: 'chlist' }, hist.map((e) => h('button', { class: 'chitem hist', onclick: () => goTo(b, e.ch, e.sent, e.cv || 0) },
       h('span', { class: 'num' }, `${Math.round(e.pct || 0)}%`),
       h('span', {}, h('b', {}, `Ch ${e.ch + 1} · ${fmt(e.at)}`), h('br'), h('small', { class: 'muted' }, `“${e.text}…”`)),
     ))),
@@ -629,7 +629,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.5 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.5.1 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
