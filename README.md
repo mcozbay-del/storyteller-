@@ -38,7 +38,7 @@ Books are stored **only on your phone**: no server, no account.
 ## Tips
 - Add books with **+** (picked from the Files app).
 - For gap-free listening on the lock screen, tap **⬇︎ Prepare chapter** in the player and keep the app open until it's done. Then you can lock the screen.
-- Wrong book language detected? Book card › **⋯ › Book language**.
+- Wrong book language detected? Book card › **⋯ › Edit book details** (also title, author and cover).
 - The word-mode translation language can be changed in Settings (default: Turkish).
 
 ## Free Azure key (optional)

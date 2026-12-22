@@ -247,3 +247,7 @@ mark { background: var(--hl); color: var(--accent); }
 .dlink { display: block; padding: 12px 14px; margin: 8px 0; border-radius: 12px; background: var(--bg2); border: 1px solid var(--line); color: var(--text); text-decoration: none; }
 .dlink small { display: block; color: var(--muted); margin-top: 2px; }
 .dicon { width: 46px; height: 68px; flex: none; display: grid; place-items: center; font-size: 26px; border-radius: 4px; background: var(--bg3); }
+.editcover { display: flex; gap: 14px; align-items: center; margin-bottom: 8px; }
+.editcover img { width: 84px; height: 126px; object-fit: cover; border-radius: 6px; background: var(--bg3); flex: none; }
+.editcover > div { flex: 1; }
+.sheet .field { margin: 10px 0; }

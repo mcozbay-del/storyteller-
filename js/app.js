@@ -1,5 +1,5 @@
 import { db, getSettings, saveSettings } from './db.js';
-import { importFile } from './importers.js';
+import { importFile, placeholderCover } from './importers.js';
 import { Player } from './player.js';
 import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } from './engines.js';
 import { initExtras } from './extras.js';
@@ -167,19 +167,13 @@ async function freshBook(b) {
 
 function bookMenu(b) {
   const inPlayer = state.current?.id === b.id && !$('#v-player').hidden;
-  const langSel = h('select', { onchange: async (e) => {
-    const fb = await freshBook(b);
-    fb.lang = e.target.value; await db.put('books', fb);
-    if (state.current?.id === fb.id) { await player.applySettings(state.settings); renderReader(); }
-    toast(`Language: ${fmtLang(fb.lang)}`); renderLibrary();
-  } }, Object.entries(LANGS).map(([k, v]) => h('option', { value: k, selected: k === b.lang }, v)));
   openSheet(
     h('h3', {}, b.title),
     h('button', { class: 'sheet-btn primary', onclick: () => historySheet(b) }, '🕘 Listening history'),
     h('button', { class: 'sheet-btn', onclick: () => extras.bookmarksSheet(b) }, '🔖 Bookmarks'),
     inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.searchSheet(b) }, '🔍 Search in book') : null,
     inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.readerSheet() }, 'Aa Text & appearance') : null,
-    h('label', { class: 'row' }, h('span', {}, 'Book language'), langSel),
+    h('button', { class: 'sheet-btn', onclick: () => editBookSheet(b) }, '✎ Edit book details'),
     h('button', { class: 'sheet-btn', onclick: async () => {
       if (!confirm('Start this book from the beginning?')) return;
       const fb = await freshBook(b);
@@ -197,6 +191,75 @@ function bookMenu(b) {
       try { localStorage.removeItem('prog:' + b.id); localStorage.removeItem('hist:' + b.id); } catch {}
       closeSheet(); renderLibrary(); toast('Book deleted');
     } }, '🗑 Delete book'),
+  );
+}
+
+/** Seçilen görseli kapak boyutuna küçültür. */
+async function imageToCover(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const k = Math.min(1, 600 / img.naturalWidth);
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+    if (!blob) throw new Error();
+    return blob;
+  } catch { throw new Error('This image could not be opened.'); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+/** Kitap adı, yazar, dil ve kapak. Değişiklikler "Save" ile kaydedilir. */
+function editBookSheet(b) {
+  let cover = null, previewUrl = null;
+  const title = h('input', { type: 'text', value: b.title, autocomplete: 'off', maxlength: 200 });
+  const author = h('input', { type: 'text', value: b.author || '', autocomplete: 'off', maxlength: 200 });
+  const langs = { ...(LANGS[b.lang] ? {} : { [b.lang]: b.lang }), ...LANGS };
+  const lang = h('select', {}, Object.entries(langs).map(([k, v]) => h('option', { value: k, selected: k === b.lang }, v)));
+  const img = h('img', { src: coverUrl(b), alt: 'Cover' });
+  const setCover = (blob) => {
+    cover = blob;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    img.src = previewUrl = URL.createObjectURL(blob);
+  };
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+    if (!file.files[0]) return;
+    try { setCover(await imageToCover(file.files[0])); } catch (e) { toast('⚠︎ ' + e.message, 5000); }
+    file.value = '';
+  } });
+  const save = h('button', { class: 'sheet-btn primary', onclick: async () => {
+    const name = title.value.trim();
+    if (!name) { toast('Enter a title.'); title.focus(); return; }
+    save.disabled = true;
+    try {
+      const fb = await freshBook(b);
+      const newLang = fb.lang !== lang.value;
+      fb.title = name; fb.author = author.value.trim(); fb.lang = lang.value;
+      if (cover) fb.cover = cover;
+      await db.put('books', fb);
+      if (cover) { const old = state.coverUrls.get(b.id); state.coverUrls.delete(b.id); if (old) URL.revokeObjectURL(old); }
+      if (state.current?.id === fb.id) {
+        if (newLang) await player.applySettings(state.settings);
+        await player.refreshBookInfo();
+        showBookInfo(fb);
+        if (newLang) renderReader();
+        updatePlayerUi();
+      }
+      closeSheet(); await renderLibrary(); toast('✓ Book details saved');
+    } catch (e) { save.disabled = false; toast('⚠︎ ' + e.message, 5000); }
+  } }, 'Save');
+  openSheet(
+    h('h3', {}, 'Edit book details'),
+    h('div', { class: 'editcover' }, img, h('div', {},
+      h('label', { class: 'sheet-btn' }, '🖼 Choose cover', file),
+      h('button', { class: 'sheet-btn', onclick: async () => setCover(await placeholderCover(title.value.trim() || b.title, author.value.trim())) }, 'Make cover from title'))),
+    h('label', { class: 'field' }, h('span', {}, 'Title'), title),
+    h('label', { class: 'field' }, h('span', {}, 'Author'), author),
+    h('label', { class: 'field' }, h('span', {}, 'Book language (used for the voice)'), lang),
+    save,
   );
 }
 
@@ -275,12 +338,16 @@ async function openBook(id) {
     await player.open(book, content, state.settings);
   }
   const b = state.current;
-  $('#p-title').textContent = b.title;
-  $('#p-author').textContent = b.author || fmtLang(b.lang);
-  $('#p-cover').src = coverUrl(b);
+  showBookInfo(b);
   renderReader();
   updatePlayerUi();
   highlight(true);
+}
+
+function showBookInfo(b) {
+  $('#p-title').textContent = b.title;
+  $('#p-author').textContent = b.author || fmtLang(b.lang);
+  $('#p-cover').src = coverUrl(b);
 }
 
 function renderReader() {
@@ -629,7 +696,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.5.1 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.6 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur

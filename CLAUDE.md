@@ -40,7 +40,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.5.1`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.6.0`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -63,6 +63,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.4: 100% at the end of a book, voice test fix and clearer engine errors, free book finder, bookmarks, search, reader themes, per-book speed, smart rewind, time left, library filters, listening stats, word flashcards
 - v1.5: Turkish books in the free book finder (Vikikaynak). Z-Library was requested and declined (unlicensed copies)
 - v1.5.1: page numbers in scanned books are no longer shown or read
+- v1.6: edit book details (title, author, language, cover)
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

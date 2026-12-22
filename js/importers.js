@@ -442,7 +442,7 @@ function importTxt(text) {
 }
 
 /* ---------------- Kapak yoksa ---------------- */
-async function placeholderCover(title, author) {
+export async function placeholderCover(title, author) {
   const c = document.createElement('canvas');
   c.width = 400; c.height = 600;
   const g = c.getContext('2d');

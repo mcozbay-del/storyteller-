@@ -88,6 +88,12 @@ export class Player extends EventTarget {
   /** Kitaba özel hız; yoksa genel hız. */
   get speed() { return this.book?.speed || this.settings?.speed || 1; }
 
+  /** Kitap adı/kapak değişince kilit ekranını yenile. */
+  async refreshBookInfo() {
+    this.coverUrl = this.book.cover ? await blobToDataUrl(this.book.cover) : null;
+    this.updateSession();
+  }
+
   /** Üç kayıt yerinden (kitap kaydı, küçük IDB kaydı, localStorage) en yenisini seç. */
   async latestProgress(book) {
     const cands = [book.progress];
