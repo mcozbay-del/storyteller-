@@ -89,6 +89,50 @@ export function cleanPages(chapters) {
   return { chapters: out, changed: true, map };
 }
 
+const BULLET = /^[•·*]\s*(?=[—–-])/;
+const OPENS = /^\s*["“«„]/;
+/** Paragrafta açılıp kapanmamış tırnak var mı? */
+const openQuote = (p) => (p.match(/"/g)?.length || 0) % 2 === 1 || (p.match(/[“«]/g)?.length || 0) > (p.match(/[”»]/g)?.length || 0);
+const closesQuote = (p) => { const m = p.match(/["“”«»]/); return !!m && (m[0] === '"' ? p.split('"').length % 2 === 0 : /[”»]/.test(m[0])); };
+
+/** Satır/sayfa sonu yüzünden cümle veya alıntı ortasında bölünmüş paragrafları birleştirir. */
+export function joinBroken(chapters) {
+  let changed = false;
+  const map = [];
+  const out = chapters.map((c, ch) => {
+    const paras = [], idx = [];
+    c.paragraphs.forEach((raw, i) => {
+      const p = raw.replace(BULLET, '');
+      if (p !== raw) changed = true;
+      const k = paras.length - 1, last = paras[k];
+      let joined = null;
+      if (last && p.trim() && !/^[*\s·•]+$/.test(last)) {
+        if (LOWER.test(p) && HYPHEN.test(last)) joined = last.replace(/[-\u00AD\u2010]\s*$/, '') + p.trimStart();
+        else if (LOWER.test(p) && !ENDS.test(last)) joined = last.trimEnd() + ' ' + p.trimStart();
+        // Alıntı ortasında bölünme; her paragrafı yeniden tırnakla açan uzun alıntılara dokunma
+        else if (openQuote(last) && !OPENS.test(p) && closesQuote(p) && last.length + p.length < 1500) joined = last.trimEnd() + ' ' + p.trimStart();
+      }
+      if (joined) { paras[k] = joined; changed = true; } else paras.push(p);
+      idx.push(paras.length - 1);
+    });
+    map.push(idx);
+    return { ...c, paragraphs: paras };
+  });
+  return changed ? { chapters: out, changed, map } : { chapters, changed, map: null };
+}
+
+/** Bütün temizlik. Konum sürümleri (cv): yok = ham metin, 1 = sayfa numaraları ayıklanmış, 2 = paragraflar da birleşmiş. */
+export function cleanBook(raw) {
+  const pages = cleanPages(raw), joined = joinBroken(pages.chapters);
+  return {
+    chapters: joined.chapters, pagesChanged: pages.changed, joinChanged: joined.changed,
+    toCurrent(ch, sent, cv = 0, lang = 'en') {
+      if (!cv) sent = mapSentence(raw, pages, ch, sent, lang);
+      return cv < 2 ? mapSentence(pages.chapters, joined, ch, sent, lang) : sent;
+    },
+  };
+}
+
 /** Temizlikten önceki cümle numarasını yenisine çevirir. */
 export function mapSentence(raw, cleaned, ch, sent, lang) {
   const idx = cleaned.map?.[ch];
@@ -98,6 +142,6 @@ export function mapSentence(raw, cleaned, ch, sent, lang) {
   if (!s) return 0;
   const model = buildModel(cleaned.chapters[ch], lang);
   const inPar = model.map((x, i) => i).filter((i) => model[i].p === idx[s.p]);
-  const same = inPar.find((i) => model[i].t === s.t) ?? inPar.find((i) => s.t && model[i].t.includes(s.t.replace(/[-\u00AD\u2010]$/, '')));
+  const same = inPar.find((i) => model[i].t === s.t) ?? inPar.find((i) => s.t && model[i].t.includes(s.t.replace(BULLET, '').replace(/[-\u00AD\u2010]$/, '')));
   return same ?? inPar[0] ?? 0;
 }

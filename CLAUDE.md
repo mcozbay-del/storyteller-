@@ -31,7 +31,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 | `js/zip.js` | Minimal ZIP reader using `DecompressionStream('deflate-raw')` |
 | `js/db.js` | IndexedDB stores: `books`, `content`, `audio` (cache), `words`, `kv` (settings, `prog:ID`, `hist:ID`) |
 | `js/dict.js` | MyMemory translation (free, no key), word list, CSV |
-| `js/clean.js` | Removes page numbers/running headers left in scanned books and rejoins split words. Runs in memory on open; stored content stays raw. Positions saved on cleaned text carry `cv: 1`, older ones go through `player.fromRaw()` |
+| `js/clean.js` | Removes page numbers/running headers left in scanned books and rejoins split words. Runs in memory on open; stored content stays raw. It also joins paragraphs broken mid-sentence. Positions carry a text version (`cv`: none = raw, 1 = page numbers removed, 2 = paragraphs joined); older ones go through `player.toCurrent()`. Changing the cleaning rules shifts positions and invalidates studio audio: add a new `cv` step |
 | `js/stats.js` | Listening time per day (localStorage `stats`), streak |
 | `js/extras.js` | Bookmarks (`kv` `bm:ID`), search in book, reader appearance, word flashcards (Leitner), stats sheet |
 | `js/discover.js` | Free book finder (`#/discover`): Project Gutenberg items on archive.org |
@@ -42,7 +42,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.7.0`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.8.0`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -69,6 +69,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.6: edit book details (title, author, language, cover)
 - v1.6.1: edited book details survive closing the app
 - v1.7: studio voice (Kaggle + Chatterbox), manual export/import
+- v1.8: paragraphs broken mid-sentence are joined on open (`joinBroken`; positions carry `cv: 2`), covers kept as bytes, Kaggle voice trims noise, spells out numbers and checks itself with Whisper
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

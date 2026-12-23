@@ -5,7 +5,7 @@ import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } 
 import { initExtras } from './extras.js';
 import { initDiscover } from './discover.js';
 import { makeJob, importStudio, deleteStudio } from './studio.js';
-import { cleanPages } from './clean.js';
+import { cleanBook } from './clean.js';
 import { fmtDuration } from './stats.js';
 import { LANGS } from './text.js';
 import { translate, externalLinks, saveWord, allWords, wordsToCsv, wordId } from './dict.js';
@@ -82,12 +82,12 @@ function coverUrl(book) {
 }
 
 /** Kitapta bir konuma git (gerekirse önce kitabı aç). */
-async function goTo(b, ch, sent, cv = 1) {
+async function goTo(b, ch, sent, cv = 2) {
   closeSheet();
   if (state.current?.id !== b.id) await openBook(b.id);
   const target = '#/book/' + encodeURIComponent(b.id);
   if (location.hash !== target) location.hash = target;
-  await player.gotoPosition(ch, cv ? sent : player.fromRaw(ch, sent), false);
+  await player.gotoPosition(ch, player.toCurrent(ch, sent, cv), false);
   highlight(true); updatePlayerUi();
   toast(`Moved to chapter ${ch + 1}. Tap ▶︎ to continue.`);
 }
@@ -126,6 +126,8 @@ async function renderLibrary() {
   $('#lib-tools').hidden = !state.books.length;
   $('#stats-line').textContent = extras.statsLine();
   for (const b of state.books) {
+    // Kapağı kaybolmuş/okunamayan kitaba addan yeni kapak yap
+    if (!b.cover) { try { b.cover = await placeholderCover(b.title, b.author); if (b.cover) await saveCover(b.id, b.cover); } catch (e) { console.warn(e); } }
     try {
       const lp = JSON.parse(localStorage.getItem('prog:' + b.id) || 'null');
       if (lp && (!b.progress || lp.at > (b.progress.at || 0))) b.progress = lp;
@@ -223,7 +225,7 @@ function studioSheet() {
       const r = await importStudio(f, async (id) => {
         const book = await freshBook({ id });
         const content = await db.get('content', id);
-        return content ? { book, chapters: cleanPages(content.chapters).chapters } : null;
+        return content ? { book, chapters: cleanBook(content.chapters).chapters } : null;
       }, (m) => toast(m, 0));
       if (state.current?.id === r.book.id) { await player.applySettings(state.settings); renderReader(); }
       await goTo(r.book, r.ch, r.sentence);
@@ -752,7 +754,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.7 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.8 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur

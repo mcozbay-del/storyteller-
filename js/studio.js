@@ -61,6 +61,7 @@ export async function importStudio(file, chaptersOf, onStatus = () => {}) {
   if (fingerprint(chunks) !== m.print) throw new Error('The book text or language has changed since this audio was made. Save the text file again.');
   const old = await db.get('kv', metaKey(m.book, m.ch));
   const have = new Set(old?.print === m.print ? old.have : []);
+  if (old && old.print !== m.print) await deleteStudio(m.book, m.ch); // metnin eski hâline ait sesler
   let n = 0;
   for (const p of m.parts) {
     const bytes = await zip.readBytes(p.file);

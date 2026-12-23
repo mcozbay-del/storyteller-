@@ -1,7 +1,7 @@
 // Medya oynatıcı: parça kuyruğu, önceden üretim, kilit ekranı (Media Session), ±30 sn, hız, uyku zamanlayıcı.
 import { db, saveMeta } from './db.js';
 import { ENGINES, voicePrefs, engineSignature, silentWav, primeSpeech } from './engines.js';
-import { cleanPages, mapSentence } from './clean.js';
+import { cleanBook } from './clean.js';
 import { loadStudio, studioBlob } from './studio.js';
 import { addListening } from './stats.js';
 import { buildModel, makeChunks, chunkIndexForSentence, estimateSeconds } from './text.js';
@@ -66,22 +66,23 @@ export class Player extends EventTarget {
     this.stop();
     this.book = book;
     this.raw = content;
-    this.cleaned = cleanPages(content.chapters);
+    this.cleaned = cleanBook(content.chapters);
     this.content = { ...content, chapters: this.cleaned.chapters };
     this.settings = settings;
     this.coverUrl = book.cover ? await blobToDataUrl(book.cover) : null;
     const pr = await this.latestProgress(book);
-    if (this.cleaned.changed) {
-      if (!book.cleaned) { // ilk kez: önbellekteki sesler eski metne ait
+    const { pagesChanged, joinChanged } = this.cleaned;
+    if (pagesChanged || joinChanged) {
+      if (joinChanged ? (book.cleaned || 0) < 2 : !book.cleaned) { // ilk kez: önbellekteki sesler eski metne ait
         await db.delPrefix('audio', book.id + '|').catch(() => {});
         book.chapterChars = this.content.chapters.map((c) => c.paragraphs.reduce((n, p) => n + p.length + 1, 0));
         book.totalChars = book.chapterChars.reduce((a, b) => a + b, 0);
-        book.cleaned = 1;
-        await saveMeta(book.id, { cleaned: 1, chapterChars: book.chapterChars, totalChars: book.totalChars }).catch(() => {});
+        book.cleaned = 2;
+        await saveMeta(book.id, { cleaned: 2, chapterChars: book.chapterChars, totalChars: book.totalChars }).catch(() => {});
         await db.put('books', book).catch(() => {});
       }
-      if (!pr.cv) { pr.sent = this.fromRaw(pr.ch || 0, pr.sent || 0); pr.cv = 1; }
     }
+    if ((pr.cv || 0) < 2) { pr.sent = this.toCurrent(pr.ch || 0, pr.sent || 0, pr.cv); pr.cv = 2; }
     book.progress = pr;
     await this.loadChapter(pr.ch || 0, pr.sent || 0);
     // Eski sürümler biten kitabı ~%99,8'de bırakıyordu: son parçadaysa bitmiş say
@@ -90,8 +91,8 @@ export class Player extends EventTarget {
     this.pausedAt = pr.at && !this.finished ? pr.at : null;
   }
 
-  /** v1.5.1 öncesi kaydedilmiş konumu (sayfa numaraları ayıklanmamış metin) yeni metne çevirir. */
-  fromRaw(ch, sent) { return mapSentence(this.raw.chapters, this.cleaned, ch, sent, this.book.lang || 'en'); }
+  /** Metnin eski bir hâline göre kaydedilmiş konumu bugünkü metne çevirir. */
+  toCurrent(ch, sent, cv) { return this.content.chapters[ch] ? this.cleaned.toCurrent(ch, sent, cv, this.book.lang || 'en') : sent; }
 
   /** Kitaba özel hız; yoksa genel hız. */
   get speed() { return this.book?.speed || this.settings?.speed || 1; }
@@ -521,7 +522,7 @@ export class Player extends EventTarget {
 
   saveProgress() {
     if (!this.book || !this.chunks) return;
-    const pr = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now(), cv: 1, finished: this.finished || undefined };
+    const pr = { ch: this.ch, sent: this.currentSentence(), pct: this.progressPct(), at: Date.now(), cv: 2, finished: this.finished || undefined };
     this.book.progress = pr;
     const id = this.book.id;
     // 1) localStorage: senkron, uygulama arka planda kapansa bile en güvenilir kayıt
@@ -539,7 +540,7 @@ export class Player extends EventTarget {
   addHistory() {
     if (!this.book || !this.chunks) return;
     const sent = this.currentSentence();
-    const entry = { cv: 1, ch: this.ch, sent, at: Date.now(), title: this.content.chapters[this.ch]?.title || '',
+    const entry = { cv: 2, ch: this.ch, sent, at: Date.now(), title: this.content.chapters[this.ch]?.title || '',
       text: (this.sentences[sent]?.t || '').replace(/^["“«„—–-]+\s*/, '').slice(0, 90), pct: this.progressPct() };
     const hist = (this.history || []).filter((h) => !(h.ch === entry.ch && Math.abs(h.sent - entry.sent) < 3));
     hist.unshift(entry);

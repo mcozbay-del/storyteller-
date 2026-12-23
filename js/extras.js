@@ -15,7 +15,7 @@ export function initExtras({ h, openSheet, closeSheet, toast, state, player, goT
   async function addBookmark(sent = player.currentSentence()) {
     // Bekleme sırasında bölüm değişebilir: konumu hemen yakala
     const id = player.book.id;
-    const entry = { cv: 1, id: Date.now(), ch: player.ch, sent, at: Date.now(), pct: player.progressPct(),
+    const entry = { cv: 2, id: Date.now(), ch: player.ch, sent, at: Date.now(), pct: player.progressPct(),
       title: player.content.chapters[player.ch].title, text: (player.sentences[sent]?.t || '').slice(0, 160) };
     const list = await getBookmarks(id);
     if (list.some((b) => b.ch === entry.ch && b.sent === entry.sent)) { toast('Already bookmarked'); return; }

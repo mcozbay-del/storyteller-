@@ -76,6 +76,15 @@ export async function applyMeta(book) {
   const { at, ...meta } = { ...a, ...b };
   Object.assign(book, meta);
   if (cover) book.cover = new Blob([cover.data], { type: cover.type });
+  else if (book.cover) {
+    // iOS, kitap kaydı yeniden yazılınca eski kapak dosyasını siliyor; baytları belleğe al ve ayrı sakla
+    try {
+      const data = await book.cover.arrayBuffer(), type = book.cover.type;
+      if (!data.byteLength) throw new Error('empty cover');
+      book.cover = new Blob([data], { type });
+      db.put('kv', { data, type }, 'cover:' + book.id).catch(() => {});
+    } catch { book.cover = null; }
+  }
   return book;
 }
 
