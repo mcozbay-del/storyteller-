@@ -2,10 +2,17 @@
 import { db, saveMeta } from './db.js';
 import { ENGINES, voicePrefs, engineSignature, silentWav, primeSpeech } from './engines.js';
 import { cleanPages, mapSentence } from './clean.js';
+import { loadStudio, studioBlob } from './studio.js';
 import { addListening } from './stats.js';
 import { buildModel, makeChunks, chunkIndexForSentence, estimateSeconds } from './text.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const STUDIO_ONLY = {
+  id: 'studio', name: 'Studio voice', lockScreen: true, multilingual: true, concurrency: 1,
+  async voices() { return []; },
+  async synth() { throw new Error('No studio audio for this part yet. Choose another voice engine in Settings, or delete this chapter’s studio audio.'); },
+};
 
 export class Player extends EventTarget {
   constructor() {
@@ -128,9 +135,12 @@ export class Player extends EventTarget {
     const lang = this.book.lang || 'en';
     this.sentences = buildModel(chap, lang);
     this.engine = ENGINES[this.settings.engine || 'piper'];
+    this.studio = await loadStudio(this.book.id, this.ch, this.sentences);
+    // iPhone sesi dosya üretemez; stüdyo sesi olan bölümde yalnızca hazır parçalar çalınır
+    if (this.studio && this.engine.id === 'system') this.engine = STUDIO_ONLY;
     this.voice = await this.resolveVoice();
-    this.sig = engineSignature(this.settings, this.engine.id, lang);
-    this.chunks = makeChunks(this.sentences, this.engine.chunk);
+    this.sig = engineSignature(this.settings, this.engine.id, lang) + (this.studio ? '-st' : '');
+    this.chunks = this.studio ? this.studio.chunks : makeChunks(this.sentences, this.engine.chunk);
     this.idx = chunkIndexForSentence(this.chunks, sent);
     this.durations.clear();
     this.loadedIdx = -1;
@@ -153,6 +163,9 @@ export class Player extends EventTarget {
     return prefs;
   }
 
+  /** Şu anki parça hazır stüdyo sesinden mi? */
+  get onStudio() { return !!this.studio?.have.has(this.idx); }
+
   currentSentence() { return this.chunks?.[this.idx]?.start || 0; }
 
   /* ---------- Ses üretimi ve önbellek ---------- */
@@ -174,8 +187,10 @@ export class Player extends EventTarget {
     if (this.blobJobs.has(i)) return this.blobJobs.get(i);
     const c = this.chunks[i];
     const key = this.cacheKey(i);
+    const bookId = this.book.id, ch = this.ch;
     const job = (async () => {
       if (c.scene) return silentWav(c.pauseAfter);
+      if (this.studio?.have.has(i)) return studioBlob(bookId, ch, i);
       let blob = await db.get('audio', key).catch(() => null);
       if (!blob) {
         blob = await this.engine.synth(c, this.ctxFor(i));
@@ -336,7 +351,7 @@ export class Player extends EventTarget {
     this.loadedIdx = this.idx;
     this.audio.src = url;
     const c = this.chunks[this.idx];
-    const expressive = this.engine.id === 'piper' && c.excl ? 1.04 : 1;
+    const expressive = this.engine.id === 'piper' && c.excl && !this.onStudio ? 1.04 : 1;
     this.audio.playbackRate = this.speed * expressive;
     this.audio.defaultPlaybackRate = this.audio.playbackRate;
     try { await this.audio.play(); } catch (e) { if (tok === this.token) this.playFailed(e); }

@@ -419,6 +419,7 @@ export const ENGINE_ORDER = ['piper', 'system', 'azure', 'openai', 'eleven', 'ge
 /** Seçili motor ve dile göre ses tercihlerini döndürür. */
 export function voicePrefs(settings, engineId, lang) {
   const e = ENGINES[engineId];
+  if (!e) return {};
   const key = e.multilingual ? '*' : lang;
   return settings.voices?.[engineId]?.[key] || {};
 }

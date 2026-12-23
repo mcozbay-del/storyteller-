@@ -4,6 +4,7 @@ A web app (PWA) for listening to your own ebooks (EPUB, PDF, TXT) on iPhone.
 Books are stored **only on your phone**: no server, no account.
 
 ## Features (v1)
+- **Studio voice:** voice a chapter for free with Chatterbox on your own Kaggle account (`kaggle/bolum-seslendir.ipynb`), then add the audio to the app and listen offline
 - Library home screen with covers and a progress bar per book
 - Player: play/pause, ±30 s, chapter list, speed (0.75×–2×), sleep timer, resumes from the last sentence
 - **Lock screen and AirPods controls** (Piper and cloud voices)

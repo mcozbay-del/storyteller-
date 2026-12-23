@@ -12,6 +12,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 - **Lock-screen and car control are essential:** playback must keep going with the screen locked and respond to lock-screen, AirPods and car controls.
 - **Non-robotic voice.** He uses **Azure Neural on the free F0 tier** (0.5M chars/month; throttled, not billed). Piper (on device) is the free fallback; it works but he finds the Turkish voices weak.
 - **Books stay on the device** (IndexedDB). Nothing about books goes into the repo. No server.
+- **Kaggle:** he agreed (Dec 2026) that text to be voiced goes to his own private Kaggle account. Planned next step: a small Cloudflare Worker bridge so the app starts the job itself. Never put a Kaggle key in this public repo or app.
 - **Shareable:** others just open the link; each person's books, words and API keys stay on their own phone.
 - **Any language** for books. Dutch matters most for study: **word mode** (tap a word → translation → save to word list, CSV export) and visible, highlighted text.
 - **No chapter summaries** (he declined this feature).
@@ -35,12 +36,13 @@ the chosen book aloud with an expressive narrator, through a media player he can
 | `js/extras.js` | Bookmarks (`kv` `bm:ID`), search in book, reader appearance, word flashcards (Leitner), stats sheet |
 | `js/discover.js` | Free book finder (`#/discover`): Project Gutenberg items on archive.org |
 | `js/vikikaynak.js` | Turkish source for the finder: tr.wikisource.org API; whole collections/chapters in one `action=parse` call (low rate limit, honour `Retry-After`) |
+| `js/studio.js` | Studio voice: exports a chapter as a job file, imports the .zip made by `kaggle/bolum-seslendir.ipynb` (Chatterbox), stores audio in `kv` (`sa:`, `studio:`). Changing `GRID` or chunking breaks existing audio files |
 | `sw.js` | Service worker: network-first app shell, cache-first jsDelivr |
 
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.6.1`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.7.0`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -66,6 +68,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.5.1: page numbers in scanned books are no longer shown or read
 - v1.6: edit book details (title, author, language, cover)
 - v1.6.1: edited book details survive closing the app
+- v1.7: studio voice (Kaggle + Chatterbox), manual export/import
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

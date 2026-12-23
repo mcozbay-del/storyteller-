@@ -4,6 +4,8 @@ import { Player } from './player.js';
 import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } from './engines.js';
 import { initExtras } from './extras.js';
 import { initDiscover } from './discover.js';
+import { makeJob, importStudio, deleteStudio } from './studio.js';
+import { cleanPages } from './clean.js';
 import { fmtDuration } from './stats.js';
 import { LANGS } from './text.js';
 import { translate, externalLinks, saveWord, allWords, wordsToCsv, wordId } from './dict.js';
@@ -172,6 +174,7 @@ function bookMenu(b) {
     h('button', { class: 'sheet-btn primary', onclick: () => historySheet(b) }, '🕘 Listening history'),
     h('button', { class: 'sheet-btn', onclick: () => extras.bookmarksSheet(b) }, '🔖 Bookmarks'),
     inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.searchSheet(b) }, '🔍 Search in book') : null,
+    inPlayer ? h('button', { class: 'sheet-btn', onclick: () => studioSheet() }, '🎙 Studio voice (Kaggle)') : null,
     inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.readerSheet() }, 'Aa Text & appearance') : null,
     h('button', { class: 'sheet-btn', onclick: () => editBookSheet(b) }, '✎ Edit book details'),
     h('button', { class: 'sheet-btn', onclick: async () => {
@@ -187,10 +190,60 @@ function bookMenu(b) {
       if (!confirm(`Delete "${b.title}"? This cannot be undone.`)) return;
       if (state.current?.id === b.id) { player.stop(); state.current = null; }
       await db.del('books', b.id); await db.del('content', b.id); await db.delPrefix('audio', b.id + '|');
-      await db.del('kv', 'prog:' + b.id); await db.del('kv', 'hist:' + b.id); await db.del('kv', 'bm:' + b.id); await deleteMeta(b.id);
+      await db.del('kv', 'prog:' + b.id); await db.del('kv', 'hist:' + b.id); await db.del('kv', 'bm:' + b.id); await deleteMeta(b.id); await deleteStudio(b.id);
       try { localStorage.removeItem('prog:' + b.id); localStorage.removeItem('hist:' + b.id); } catch {}
       closeSheet(); renderLibrary(); toast('Book deleted');
     } }, '🗑 Delete book'),
+  );
+}
+
+/* ---------- Stüdyo sesi (Kaggle) ---------- */
+function studioSheet() {
+  const ch = player.ch;
+  const saveJob = async (minutes) => {
+    const { job, seconds } = makeJob(player, minutes);
+    if (!job.parts.length) { toast('There is no text to read here.'); return; }
+    const name = `storyteller-job-${job.book.slice(0, 6)}-${job.ch + 1}.txt`;
+    const file = new File([JSON.stringify(job)], name, { type: 'text/plain' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; toast('⚠︎ ' + e.message, 5000); return; }
+    } else {
+      const url = URL.createObjectURL(file);
+      h('a', { href: url, download: name }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    toast(`Text for about ${fmtDuration(seconds)} of audio. Upload it to your Kaggle notebook.`, 6000);
+  };
+  const input = h('input', { type: 'file', hidden: true, onchange: async () => {
+    const f = input.files[0];
+    input.value = '';
+    if (!f) return;
+    toast('Adding audio…', 0);
+    try {
+      const r = await importStudio(f, async (id) => {
+        const book = await freshBook({ id });
+        const content = await db.get('content', id);
+        return content ? { book, chapters: cleanPages(content.chapters).chapters } : null;
+      }, (m) => toast(m, 0));
+      if (state.current?.id === r.book.id) { await player.applySettings(state.settings); renderReader(); }
+      await goTo(r.book, r.ch, r.sentence);
+      toast('🎙 Studio audio is ready. Tap ▶︎ to listen.', 5000);
+    } catch (e) { toast('⚠︎ ' + e.message, 9000); }
+  } });
+  openSheet(
+    h('h3', {}, 'Studio voice (Kaggle)'),
+    h('p', { class: 'muted' }, `Chapter ${ch + 1}: ${player.content.chapters[ch].title}`),
+    h('p', { class: 'muted' }, '1. Save the text and upload it to your private Kaggle notebook.'),
+    h('button', { class: 'sheet-btn', onclick: () => saveJob(5) }, '⬆︎ Save text: 5 minutes from here'),
+    h('button', { class: 'sheet-btn', onclick: () => saveJob(0) }, '⬆︎ Save text: whole chapter'),
+    h('p', { class: 'muted' }, '2. When Kaggle is done, add the .zip file it made.'),
+    h('label', { class: 'sheet-btn primary' }, '⬇︎ Add audio file', input),
+    player.studio ? h('button', { class: 'sheet-btn danger', onclick: async () => {
+      if (!confirm('Delete the studio audio of this chapter?')) return;
+      await deleteStudio(player.book.id, ch);
+      await player.applySettings(state.settings); renderReader(); updatePlayerUi(); closeSheet(); toast('Studio audio deleted');
+    } }, '🗑 Delete studio audio of this chapter') : null,
+    h('p', { class: 'muted' }, 'Parts without studio audio are read by the voice engine chosen in Settings.'),
   );
 }
 
@@ -405,9 +458,9 @@ function updatePlayerUi() {
   $('#pbar-fill').style.width = pct + '%';
   $('#c-speed').textContent = `${player.speed}×`;
   const eng = ENGINES[state.settings.engine || 'piper'];
-  $('#p-engine').textContent = `🔊 ${eng.name}`;
+  $('#p-engine').textContent = player.onStudio ? '🎙 Studio voice' : `🔊 ${eng.name}`;
   const prep = $('#c-prepare');
-  prep.hidden = eng.id === 'system';
+  prep.hidden = eng.id === 'system' || player.engine?.id === 'studio';
   $('#c-words').classList.toggle('on', state.wordMode);
   updateMini();
 }
@@ -699,7 +752,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.6.1 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.7 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
