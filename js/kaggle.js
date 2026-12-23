@@ -1,6 +1,8 @@
 // Kitabı kullanıcının kendi Kaggle hesabında seslendirir (kaggle/studio.py).
 // Akış: gizli notebook başlat → notebook sesi gizli bir dataset'e koyar → uygulama açıkken parçaları indirir.
-// (Notebook çıktısı tarayıcıya kapalı, dataset indirmeleri açık; bu yüzden dataset kullanılır.)
+// Notebook çıktısı tarayıcıya kapalı. Dataset indirmesi başka siteye yönlendirir ve iPhone Safari bunu
+// (anahtar başlığı yüzünden) engeller. Bu yüzden kaggle/links.py geçici bağlantıları gizli bir notebook'a
+// yazar; uygulama onu okuyup dosyaları düz GET ile indirir. DownloadDataset'i buradan ÇAĞIRMA.
 import { saveMeta } from './db.js';
 import { bookChunks, importStudio, studioHave } from './studio.js';
 import { estimateSeconds } from './text.js';
@@ -65,38 +67,55 @@ async function pack(text) {
   return btoa(s);
 }
 
+const loadText = (path) => fetch(path).then((r) => { if (!r.ok) throw new Error('Could not load the Kaggle program.'); return r.text(); });
+const writeFile = async (path, text) => `open("${path}","wb").write(gzip.decompress(base64.b64decode("${await pack(text)}")))`;
+
+/** Kodu kullanıcının hesabında gizli bir notebook olarak çalıştırır */
+async function runNotebook(cfg, slug, lines, opts) {
+  const nb = { cells: [{ cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source: ['import base64, gzip, subprocess, sys', ...lines].join('\n') }],
+    metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' }, language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 4 };
+  const r = await (await call(cfg, 'kernels.KernelsApiService/SaveKernel', {
+    slug: `${cfg.user}/${slug}`, newTitle: slug, text: JSON.stringify(nb), language: 'python', kernelType: 'notebook', isPrivate: true, enableInternet: true, ...opts,
+  })).json();
+  if (r.error) throw new Error('Kaggle: ' + r.error);
+}
+
 export async function startJob(book, plan, cfg) {
   if (!cfg?.key || !cfg.user) throw new Error('Connect your Kaggle account first.');
   // Kaggle'da notebook ile dataset aynı adı taşıyamaz
   const id = book.id.replace(/[^a-z0-9]/gi, '').slice(0, 10).toLowerCase();
   const slug = 'storyteller-' + id, data = 'storyteller-voice-' + id;
   const run = Date.now().toString(36);
-  const job = { run, dataset: `${cfg.user}/${data}`, book: book.id, title: book.title, lang: book.lang || 'en', maxSec: 39600, chapters: plan.chapters };
-  const program = await fetch('kaggle/studio.py').then((r) => { if (!r.ok) throw new Error('Could not load the Kaggle program.'); return r.text(); });
-  const code = [
-    'import base64, gzip, subprocess, sys',
-    `open("/tmp/job.json","wb").write(gzip.decompress(base64.b64decode("${await pack(JSON.stringify(job))}")))`,
-    `open("/tmp/studio.py","wb").write(gzip.decompress(base64.b64decode("${await pack(program)}")))`,
+  const job = { run, dataset: `${cfg.user}/${data}`, links: linksSlug({ slug }), book: book.id, title: book.title, lang: book.lang || 'en', maxSec: 39600, chapters: plan.chapters };
+  await runNotebook(cfg, slug, [
+    await writeFile('/tmp/job.json', JSON.stringify(job)),
+    await writeFile('/tmp/studio.py', await loadText('kaggle/studio.py')),
+    await writeFile('/tmp/links.py', await loadText('kaggle/links.py')),
     'subprocess.run([sys.executable, "-W", "ignore", "/tmp/studio.py", "/tmp/job.json"], check=True)',
-  ].join('\n');
-  const nb = { cells: [{ cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source: code }],
-    metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' }, language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 4 };
-  const r = await (await call(cfg, 'kernels.KernelsApiService/SaveKernel', {
-    slug: `${cfg.user}/${slug}`, newTitle: slug, text: JSON.stringify(nb), language: 'python', kernelType: 'notebook',
-    isPrivate: true, enableGpu: true, enableInternet: true, machineShape: 'NvidiaTeslaT4', sessionTimeoutSeconds: 42000,
-  })).json();
-  if (r.error) throw new Error('Kaggle: ' + r.error);
-  const kg = { run, slug, data, user: cfg.user, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
+  ], { enableGpu: true, machineShape: 'NvidiaTeslaT4', sessionTimeoutSeconds: 42000 });
+  const kg = { run, slug, data, user: cfg.user, auto: true, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
   book.kg = kg;
   await saveMeta(book.id, { kg });
   return kg;
 }
 
-async function readIndex(cfg, kg) {
+const linksSlug = (kg) => kg.slug.replace(/^storyteller-/, 'storyteller-links-');
+const LINK_LIFE = 70 * 3600e3; // bağlantılar 72 saat geçerli
+/** Kaggle'ın bıraktığı bağlantılar: { run, at, index, links }; yoksa null */
+async function readLinks(cfg, kg) {
   try {
-    const j = await (await call(cfg, 'datasets.DatasetApiService/DownloadDataset', { ownerSlug: kg.user, datasetSlug: kg.data, fileName: 'index.json' })).json();
-    return j.run === kg.run ? j : null; // eski işin deposu
-  } catch (e) { if (e.status === 403 || e.status === 404) return null; throw e; } // depo henüz yok
+    const j = await (await call(cfg, 'kernels.KernelsApiService/GetKernel', { userName: kg.user, kernelSlug: linksSlug(kg) })).json();
+    const src = JSON.parse(j.blob.source).cells[0].source;
+    const l = JSON.parse(Array.isArray(src) ? src.join('') : src);
+    return l.run === kg.run && Date.now() - l.at < LINK_LIFE ? l : null;
+  } catch (e) { if (e instanceof KaggleError && e.status !== 403 && e.status !== 404) throw e; return null; }
+}
+/** Dataset'te bu işe ait, henüz indirilmemiş ve bağlantısı olmayan paket var mı? */
+async function waitingFiles(cfg, kg, links) {
+  try {
+    const j = await (await call(cfg, 'datasets.DatasetApiService/ListDatasetFiles', { ownerSlug: kg.user, datasetSlug: kg.data })).json();
+    return (j.datasetFiles || []).filter((f) => /\.bin$/.test(f.name) && !kg.got.includes(f.name) && !links?.links[f.name] && Date.parse(f.creationDate) > kg.at);
+  } catch (e) { if (e.status === 403 || e.status === 404) return []; throw e; } // depo henüz yok
 }
 
 const lastStatus = new Map();
@@ -108,17 +127,33 @@ export async function checkJob(book, cfg, chaptersOf, onStep = () => {}) {
   const kg = book.kg;
   if (!kg || kg.state !== 'running' || !cfg?.key) return false;
   const save = async (patch) => { Object.assign(kg, patch); await saveMeta(book.id, { kg }); };
-  const idx = await readIndex(cfg, kg);
-  let changed = false;
+  const found = await readLinks(cfg, kg), idx = found?.index;
+  let changed = false, stale = false;
   for (const name of idx?.files || []) {
     if (kg.got.includes(name)) continue;
     onStep(`Downloading studio voice ${kg.got.length + 1}/${idx.files.length}`);
-    const r = await call(cfg, 'datasets.DatasetApiService/DownloadDataset', { ownerSlug: kg.user, datasetSlug: kg.data, fileName: name });
+    let r;
+    try { r = await fetch(found.links[name]); } catch { throw new KaggleError('The download stopped. It will be tried again.', 0); }
+    if (!r.ok) { stale = true; break; }
     const res = await importStudio(await r.blob(), chaptersOf);
     await save({ got: [...kg.got, name], ready: kg.ready + res.parts });
     changed = true;
   }
-  if (idx?.done) { await save({ state: 'done', doneAt: Date.now() }); return true; }
+  if (idx?.done && !stale) { await save({ state: 'done', doneAt: Date.now() }); return true; }
+  // Bağlantı eksik ya da süresi geçmişse küçük bir yardımcı notebook (ekran kartsız) yenilerini yazar
+  const waiting = stale ? [{ creationDate: 0 }] : await waitingFiles(cfg, kg, found);
+  if (waiting.length) {
+    const old = waiting.some((f) => Date.now() - (Date.parse(f.creationDate) || 0) > 600000); // notebook kendisi bırakıyor olabilir
+    if ((!kg.auto || old) && Date.now() - (kg.linkAt || 0) > 600000) {
+      onStep('Preparing the download on Kaggle…');
+      await runNotebook(cfg, kg.slug.replace(/^storyteller-/, 'storyteller-linkmaker-'), [
+        await writeFile('/tmp/links.py', await loadText('kaggle/links.py')),
+        `subprocess.run([sys.executable, "-W", "ignore", "/tmp/links.py", "${kg.user}/${kg.data}", "${linksSlug(kg)}", "${kg.run}"], check=True)`,
+      ], { enableGpu: false, sessionTimeoutSeconds: 1200 });
+      await save({ linkAt: Date.now() });
+    }
+    return changed;
+  }
   // Durum sorgusunun sınırı dakikada birkaç istek: seyrek sor
   if (Date.now() - (lastStatus.get(book.id) || 0) > 180000) {
     lastStatus.set(book.id, Date.now());

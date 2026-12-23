@@ -3,7 +3,7 @@ const VERSION = 'v1.10.0';
 // Aynı alan adında başka uygulamalar da var (ör. nieuws-b1): yalnızca kendi eski önbelleklerimizi sil.
 const OURS = /^v\d+\.\d+\.\d+$/;
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/db.js', 'js/zip.js', 'js/text.js',
-  'js/importers.js', 'js/engines.js', 'js/player.js', 'js/dict.js', 'js/stats.js', 'js/clean.js', 'js/studio.js', 'js/kaggle.js', 'kaggle/studio.py', 'js/extras.js', 'js/discover.js', 'js/vikikaynak.js', 'manifest.webmanifest',
+  'js/importers.js', 'js/engines.js', 'js/player.js', 'js/dict.js', 'js/stats.js', 'js/clean.js', 'js/studio.js', 'js/kaggle.js', 'kaggle/studio.py', 'kaggle/links.py', 'js/extras.js', 'js/discover.js', 'js/vikikaynak.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/apple-touch-icon.png'];
 const CDN = ['cdn.jsdelivr.net'];
 

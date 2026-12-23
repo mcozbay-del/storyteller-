@@ -74,6 +74,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.9: studio voice made automatically: confirm once, the app starts Kaggle, downloads the audio and lets you choose it per book
 - v1.9.1: covers shown as data URLs (`coverSrc`), never as `blob:` addresses, which iOS drops in the background; cover can be read from the book file
 - v1.10: library order by hold-and-drag ("My order"), group by language; sort choice is remembered
+- v1.10: studio audio is downloaded without redirects (`kaggle/links.py` writes signed links to a private notebook; Safari blocks Kaggle's redirect when an Authorization header is sent)
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

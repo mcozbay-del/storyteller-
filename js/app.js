@@ -427,7 +427,10 @@ async function pollKaggle(manual = false) {
       if (!book.title || book.kg?.state !== 'running') continue;
       try {
         const step = (t) => { if (manual) toast(t, 0); };
-        if (!(await checkJob(book, kaggleCfg(), studioSource, step))) continue;
+        if (!(await checkJob(book, kaggleCfg(), studioSource, step))) {
+          if (Date.now() - (book.kg.linkAt || 0) < 600000) msg = 'New audio is waiting on Kaggle. The download starts in a few minutes.';
+          continue;
+        }
         msg = book.kg.state === 'done' ? `🎙 Studio voice of “${book.title}” is ready. Tap the voice button to choose it.`
           : book.kg.state === 'error' ? `⚠︎ Studio voice of “${book.title}”: ${book.kg.error}` : `🎙 “${book.title}”: ${Math.floor(book.kg.ready / book.kg.total * 100)}% ready`;
         if (state.current?.id === id) { await player.refreshStudio(); updatePlayerUi(); }

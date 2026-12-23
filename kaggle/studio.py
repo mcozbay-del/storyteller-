@@ -138,6 +138,14 @@ def yukle(depo, ref):
         print("Yükleme denemesi olmadı:", r.stderr[-1500:], flush=True); time.sleep(30 * (d + 1))
     raise RuntimeError("Ses Kaggle deposuna kaydedilemedi.")
 
+def baglantilar(job, index):
+    """Uygulamanın indirebilmesi için bağlantıları bırakır; olmazsa uygulama kendisi yeniden ister."""
+    if os.environ.get("STUDYO_TEST") or not job.get("links"): return
+    try:
+        r = subprocess.run([sys.executable, "-W", "ignore", "/tmp/links.py", job["dataset"], job["links"], job["run"], str(len(index["files"]))] + (["--done"] if index["done"] else []), capture_output=True, text=True, timeout=600)
+        print((r.stdout + r.stderr)[-600:], flush=True)
+    except Exception as e: print("Bağlantılar bırakılamadı:", e, flush=True)
+
 def ana(is_yolu):
     t0 = time.time(); job = json.load(open(is_yolu, encoding="utf-8")); klasor, depo = "/tmp/parcalar", "/tmp/depo"
     for d in (klasor, depo):
@@ -191,7 +199,8 @@ def ana(is_yolu):
             if son: raise
             print(e, "Sonra yeniden denenecek.", flush=True); return
         print(f"📦 {index['ready']}/{len(J)} parça hazır, {index['seconds']/60:.1f} dk ses", flush=True)
-    boy = [len(p["text"]) for p in J]; toplam = sum(boy); son_yazi = 0; hedef = 20 * 60
+        baglantilar(job, index)
+    boy = [len(p["text"]) for p in J]; toplam = sum(boy); son_yazi = 0; hedef = 5 * 60
     while True:
         calisan = any(p.poll() is None for p in P)
         for f in glob.glob(klasor + "/*.json"):
@@ -206,7 +215,7 @@ def ana(is_yolu):
             print("Süre sınırı: kalan parçalar sonraki işe bırakıldı.", flush=True)
             for p in P: p.kill()
             break
-        if sum(R[n].get("sn", 0) for n in R if n not in bitti) >= hedef: paketle(False); hedef = 60 * 60
+        if sum(R[n].get("sn", 0) for n in R if n not in bitti) >= hedef: paketle(False); hedef = 20 * 60
         time.sleep(3)
     for n, r in R.items():
         if "atlandi" in r: print(f"Parça {n} atlandı: {r['atlandi']}")
