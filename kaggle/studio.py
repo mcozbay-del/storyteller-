@@ -135,7 +135,7 @@ def yukle(depo, ref):
     for d in range(4):
         r = subprocess.run([sys.executable, "-W", "ignore", "-c", f"import kagglehub; kagglehub.dataset_upload({ref!r}, {depo!r}, version_notes='audio')"], capture_output=True, text=True)
         if r.returncode == 0: return
-        print("Yükleme denemesi olmadı:", r.stderr[-400:], flush=True); time.sleep(30 * (d + 1))
+        print("Yükleme denemesi olmadı:", r.stderr[-1500:], flush=True); time.sleep(30 * (d + 1))
     raise RuntimeError("Ses Kaggle deposuna kaydedilemedi.")
 
 def ana(is_yolu):
@@ -157,14 +157,16 @@ def ana(is_yolu):
     kart = len(subprocess.run("nvidia-smi -L", shell=True, capture_output=True, text=True).stdout.strip().splitlines())
     if not kart and not os.environ.get("STUDYO_TEST"): sys.exit("❌ Kaggle ekran kartı vermedi.")
     kart = max(1, min(kart, len(J))); print(f"{len(J)} parça, {kart} ekran kartı", flush=True)
+    index0 = {"run": job["run"], "total": len(J), "ready": 0, "seconds": 0, "done": False, "files": []}
     if not os.environ.get("STUDYO_TEST"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
         subprocess.run(KUR, shell=True, check=True, executable="/bin/bash")
         # Modelleri bir kez indir (iki işçi aynı anda indirmesin)
         subprocess.run([PY, "-W", "ignore", "-c", "from huggingface_hub import snapshot_download as s; s('ResembleAI/chatterbox', allow_patterns=['ve.pt','t3_mtl23ls_v2.safetensors','s3gen.pt','grapheme_mtl_merged_expanded_v1.json','conds.pt','Cangjie5_TC.json']); s('openai/whisper-large-v3-turbo', allow_patterns=['*.json','*.txt','model.safetensors'])"], check=True, stderr=subprocess.DEVNULL)
+    json.dump(index0, open(depo + "/index.json", "w")); yukle(depo, job["dataset"])  # depo sorunu varsa hemen ortaya çıksın
     t1 = time.time(); log = [open(f"/tmp/isci{k}.log", "w") for k in range(kart)]
     P = [subprocess.Popen([PY, "-W", "ignore", __file__, "--isci", str(k), str(kart), klasor], env={**os.environ, "CUDA_VISIBLE_DEVICES": str(k)}, stdout=log[k], stderr=subprocess.STDOUT) for k in range(kart)]
-    R, bitti, index = {}, set(), {"run": job["run"], "total": len(J), "ready": 0, "seconds": 0, "done": False, "files": []}
+    R, bitti, index = {}, set(), index0
     def paketle(son):
         """Hazır parçaları bölüm bölüm küçük paketlere koyup Kaggle deposuna yükler."""
         yeni = [J[n] for n in sorted(R) if n not in bitti]
@@ -184,7 +186,10 @@ def ana(is_yolu):
             index["files"].append(ad); index["ready"] += len(grup); index["seconds"] += sn
         index["done"] = son
         json.dump(index, open(depo + "/index.json", "w"))
-        yukle(depo, job["dataset"])
+        try: yukle(depo, job["dataset"])
+        except RuntimeError as e:
+            if son: raise
+            print(e, "Sonra yeniden denenecek.", flush=True); return
         print(f"📦 {index['ready']}/{len(J)} parça hazır, {index['seconds']/60:.1f} dk ses", flush=True)
     boy = [len(p["text"]) for p in J]; toplam = sum(boy); son_yazi = 0; hedef = 20 * 60
     while True:

@@ -262,7 +262,7 @@ async function voiceSheet() {
     ready ? h('p', { class: 'muted' }, `Parts without studio voice are read by ${engine}.`) : null,
     running ? h('p', { class: 'muted' }, 'You can close the app. New audio is downloaded whenever Storyteller is open.') : null,
     running ? h('button', { class: 'sheet-btn', onclick: async () => { closeSheet(); toast('Checking Kaggle…', 0); toast(await pollKaggle(true) || 'No new audio yet.', 5000); } }, '↻ Check now') : null,
-    running ? h('a', { class: 'sheet-btn', href: jobUrl(kg), target: '_blank', rel: 'noopener' }, '↗ Open on Kaggle (to stop it)') : null,
+    running || kg?.state === 'error' ? h('a', { class: 'sheet-btn', href: jobUrl(kg), target: '_blank', rel: 'noopener' }, running ? '↗ Open on Kaggle (to stop it)' : '↗ See what happened on Kaggle') : null,
     running ? null : h('button', { class: 'sheet-btn primary', onclick: () => makeStudioSheet() }, ready || kg?.state === 'error' ? '🎙 Continue studio voice…' : '🎙 Make studio voice…'),
     h('button', { class: 'sheet-btn', onclick: () => { closeSheet(); location.hash = '#/settings'; } }, '⚙︎ Voice engine settings'),
     ready && !running ? h('button', { class: 'sheet-btn danger', onclick: async () => {

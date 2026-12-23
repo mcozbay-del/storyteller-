@@ -67,9 +67,11 @@ async function pack(text) {
 
 export async function startJob(book, plan, cfg) {
   if (!cfg?.key || !cfg.user) throw new Error('Connect your Kaggle account first.');
-  const slug = 'storyteller-' + book.id.replace(/[^a-z0-9]/gi, '').slice(0, 10).toLowerCase();
+  // Kaggle'da notebook ile dataset aynı adı taşıyamaz
+  const id = book.id.replace(/[^a-z0-9]/gi, '').slice(0, 10).toLowerCase();
+  const slug = 'storyteller-' + id, data = 'storyteller-voice-' + id;
   const run = Date.now().toString(36);
-  const job = { run, dataset: `${cfg.user}/${slug}`, book: book.id, title: book.title, lang: book.lang || 'en', maxSec: 39600, chapters: plan.chapters };
+  const job = { run, dataset: `${cfg.user}/${data}`, book: book.id, title: book.title, lang: book.lang || 'en', maxSec: 39600, chapters: plan.chapters };
   const program = await fetch('kaggle/studio.py').then((r) => { if (!r.ok) throw new Error('Could not load the Kaggle program.'); return r.text(); });
   const code = [
     'import base64, gzip, subprocess, sys',
@@ -84,7 +86,7 @@ export async function startJob(book, plan, cfg) {
     isPrivate: true, enableGpu: true, enableInternet: true, machineShape: 'NvidiaTeslaT4', sessionTimeoutSeconds: 42000,
   })).json();
   if (r.error) throw new Error('Kaggle: ' + r.error);
-  const kg = { run, slug, user: cfg.user, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
+  const kg = { run, slug, data, user: cfg.user, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
   book.kg = kg;
   await saveMeta(book.id, { kg });
   return kg;
@@ -92,7 +94,7 @@ export async function startJob(book, plan, cfg) {
 
 async function readIndex(cfg, kg) {
   try {
-    const j = await (await call(cfg, 'datasets.DatasetApiService/DownloadDataset', { ownerSlug: kg.user, datasetSlug: kg.slug, fileName: 'index.json' })).json();
+    const j = await (await call(cfg, 'datasets.DatasetApiService/DownloadDataset', { ownerSlug: kg.user, datasetSlug: kg.data, fileName: 'index.json' })).json();
     return j.run === kg.run ? j : null; // eski işin deposu
   } catch (e) { if (e.status === 403 || e.status === 404) return null; throw e; } // depo henüz yok
 }
@@ -111,7 +113,7 @@ export async function checkJob(book, cfg, chaptersOf, onStep = () => {}) {
   for (const name of idx?.files || []) {
     if (kg.got.includes(name)) continue;
     onStep(`Downloading studio voice ${kg.got.length + 1}/${idx.files.length}`);
-    const r = await call(cfg, 'datasets.DatasetApiService/DownloadDataset', { ownerSlug: kg.user, datasetSlug: kg.slug, fileName: name });
+    const r = await call(cfg, 'datasets.DatasetApiService/DownloadDataset', { ownerSlug: kg.user, datasetSlug: kg.data, fileName: name });
     const res = await importStudio(await r.blob(), chaptersOf);
     await save({ got: [...kg.got, name], ready: kg.ready + res.parts });
     changed = true;
