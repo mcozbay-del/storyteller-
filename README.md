@@ -5,7 +5,7 @@ Books are stored **only on your phone**: no server, no account.
 
 ## Features (v1)
 - **Studio voice:** the app has a book or chapter voiced for free on your own Kaggle account (Chatterbox), downloads it and plays it offline
-- Library home screen with covers and a progress bar per book
+- Library home screen with covers and a progress bar per book; hold and drag to set your own order, group by language
 - Player: play/pause, ±30 s, chapter list, speed (0.75×–2×), sleep timer, resumes from the last sentence
 - **Lock screen and AirPods controls** (Piper and cloud voices)
 - The sentence being read is highlighted; tap a sentence to read from there

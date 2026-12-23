@@ -32,10 +32,12 @@
         <select id="lib-sort" aria-label="Sort">
           <option value="recent">Recent</option><option value="added">Added</option>
           <option value="title">Title</option><option value="author">Author</option>
+          <option value="manual">My order</option>
         </select>
       </div>
       <div id="lib-filter" class="pills small">
         <button class="pill on" data-f="all">All</button><button class="pill" data-f="reading">In progress</button><button class="pill" data-f="done">Finished</button>
+        <button class="pill" id="lib-group" aria-pressed="false">By language</button>
       </div>
     </div>
     <div id="grid" class="grid"></div>

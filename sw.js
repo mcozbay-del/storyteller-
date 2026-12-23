@@ -1,5 +1,5 @@
 // Uygulama kabuğunu önbelleğe alır (çevrimdışı açılış). Kitaplar IndexedDB'de, API çağrıları hiç önbelleğe alınmaz.
-const VERSION = 'v1.9.1';
+const VERSION = 'v1.10.0';
 // Aynı alan adında başka uygulamalar da var (ör. nieuws-b1): yalnızca kendi eski önbelleklerimizi sil.
 const OURS = /^v\d+\.\d+\.\d+$/;
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/db.js', 'js/zip.js', 'js/text.js',

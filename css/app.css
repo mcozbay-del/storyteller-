@@ -50,7 +50,12 @@ textarea { resize: vertical; font-size: 14px; }
   display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   gap: 20px 14px; padding: 8px 16px calc(120px + var(--safe-bot));
 }
-.card { min-width: 0; }
+.card { min-width: 0; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.card img { -webkit-user-drag: none; pointer-events: none; }
+.card.held { opacity: .25; }
+.card.ghost { position: fixed; z-index: 30; margin: 0; pointer-events: none; transform: scale(1.05); box-shadow: 0 14px 34px rgba(0,0,0,.6); border-radius: 12px; background: var(--bg2); }
+.grid-head { grid-column: 1 / -1; margin: 6px 0 -4px; font-family: var(--serif); font-size: 18px; }
+.grid-head small { color: var(--muted); font-size: 13px; }
 .cover {
   position: relative; display: block; width: 100%; aspect-ratio: 2 / 3; padding: 0;
   border-radius: 6px 10px 10px 6px; overflow: hidden; background: var(--bg3);

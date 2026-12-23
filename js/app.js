@@ -113,16 +113,98 @@ function visibleBooks() {
   if (lib.sort === 'title') list.sort((a, b) => a.title.localeCompare(b.title));
   if (lib.sort === 'author') list.sort((a, b) => (a.author || '~').localeCompare(b.author || '~'));
   if (lib.sort === 'added') list.sort((a, b) => b.added - a.added);
+  if (lib.sort === 'manual') { const at = new Map(manualOrder().map((id, i) => [id, i])); list.sort((a, b) => at.get(a.id) - at.get(b.id)); }
   return list;
 }
+/** Elle verilen sıra; sonradan eklenen kitaplar sona gelir. */
+function manualOrder() {
+  const have = new Set(state.books.map((b) => b.id)), saved = (state.settings.libOrder || []).filter((id) => have.has(id));
+  const known = new Set(saved);
+  return [...saved, ...state.books.filter((b) => !known.has(b.id)).sort((a, b) => a.added - b.added).map((b) => b.id)];
+}
+/** Ekrandaki yeni sırayı kaydeder; süzgeç yüzünden görünmeyen kitaplar yerinde kalır. */
+async function saveOrder(shown, before) {
+  const on = new Set(shown), next = [...shown];
+  state.settings.libOrder = before.map((id) => (on.has(id) ? next.shift() : id));
+  state.settings.libSort = lib.sort = $('#lib-sort').value = 'manual';
+  await saveSettings(state.settings);
+}
+function showGroupPill() { $('#lib-group').classList.toggle('on', !!state.settings.libGroup); $('#lib-group').setAttribute('aria-pressed', !!state.settings.libGroup); }
+$('#lib-group').onclick = () => { state.settings.libGroup = !state.settings.libGroup; saveSettings(state.settings); showGroupPill(); drawGrid(); };
 $('#lib-q').oninput = (e) => { lib.q = e.target.value; drawGrid(); };
-$('#lib-sort').onchange = (e) => { lib.sort = e.target.value; drawGrid(); };
-$$('#lib-filter button').forEach((b) => (b.onclick = () => {
+$('#lib-sort').onchange = (e) => {
+  lib.sort = state.settings.libSort = e.target.value;
+  saveSettings(state.settings); drawGrid();
+  if (lib.sort === 'manual') toast('Hold a book and drag it to change the order.', 4000);
+};
+$$('#lib-filter [data-f]').forEach((b) => (b.onclick = () => {
   lib.filter = b.dataset.f;
-  $$('#lib-filter button').forEach((x) => x.classList.toggle('on', x === b));
+  $$('#lib-filter [data-f]').forEach((x) => x.classList.toggle('on', x === b));
   drawGrid();
 }));
 $('#stats-line').onclick = () => extras.statsSheet();
+
+/* Basılı tut ve sürükle: kitabın yerini değiştirir (dil grubu açıkken yalnızca kendi grubunda). */
+{
+  const grid = $('#grid');
+  let hold = null, drag = null, swallow = 0;
+  const cancelHold = () => { clearTimeout(hold?.timer); hold = null; };
+  const place = () => {
+    const { ghost, card, x, y, dx, dy } = drag;
+    ghost.style.left = x - dx + 'px'; ghost.style.top = y - dy + 'px';
+    const over = document.elementFromPoint(x, y)?.closest('.card');
+    if (!over || over === card || over.parentNode !== grid || (state.settings.libGroup && over.dataset.lang !== card.dataset.lang)) return;
+    const r = over.getBoundingClientRect(), cards = [...grid.children];
+    // Yalnızca kartın ortasını geçince yer değiştir (titremeyi önler)
+    const forward = cards.indexOf(over) > cards.indexOf(card), c = card.getBoundingClientRect();
+    const sameRow = Math.abs(r.top - c.top) < 10;
+    if (sameRow && (forward ? x < r.left + r.width * 0.35 : x > r.right - r.width * 0.35)) return;
+    over[forward ? 'after' : 'before'](card);
+  };
+  const scrollEdge = () => {
+    if (!drag) return;
+    const e = 90, v = drag.y < e ? drag.y - e : drag.y > innerHeight - e ? drag.y - innerHeight + e : 0;
+    if (v) { scrollBy(0, v / 6); place(); }
+    drag.raf = requestAnimationFrame(scrollEdge);
+  };
+  const start = () => {
+    const { card, x, y } = hold;
+    hold = null;
+    if (!card.isConnected) return;
+    const before = [...new Set([...visibleBooks().map((b) => b.id), ...manualOrder()])];
+    const r = card.getBoundingClientRect(), ghost = card.cloneNode(true);
+    ghost.classList.add('ghost'); ghost.style.width = r.width + 'px';
+    document.body.append(ghost); card.classList.add('held');
+    drag = { card, ghost, x, y, dx: x - r.left, dy: y - r.top, before: lib.sort === 'manual' ? manualOrder() : before, was: [...grid.querySelectorAll('.card')].map((c) => c.dataset.id).join() };
+    navigator.vibrate?.(15);
+    place(); scrollEdge();
+  };
+  const end = async (keep) => {
+    cancelHold();
+    if (!drag) return;
+    const { card, ghost, raf, before, was } = drag;
+    drag = null; swallow = Date.now();
+    cancelAnimationFrame(raf); ghost.remove(); card.classList.remove('held');
+    const ids = [...grid.querySelectorAll('.card')].map((c) => c.dataset.id);
+    if (!keep) drawGrid();
+    else if (ids.join() !== was) { await saveOrder(ids, before); toast('Order saved'); }
+  };
+  grid.addEventListener('pointerdown', (e) => {
+    const card = e.target.closest('.card');
+    if (!card || drag || e.button || e.target.closest('.more')) return;
+    cancelHold();
+    hold = { card, x: e.clientX, y: e.clientY, timer: setTimeout(start, 420) };
+  });
+  document.addEventListener('pointermove', (e) => {
+    if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 9) cancelHold();
+    if (drag) { drag.x = e.clientX; drag.y = e.clientY; place(); }
+  });
+  document.addEventListener('pointerup', () => end(true));
+  document.addEventListener('pointercancel', () => end(false));
+  document.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false }); // sürüklerken sayfa kaymasın
+  grid.addEventListener('contextmenu', (e) => { if (hold || drag || Date.now() - swallow < 600) e.preventDefault(); });
+  grid.addEventListener('click', (e) => { if (Date.now() - swallow < 400) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
 
 async function loadBooks() {
   state.books = (await Promise.all((await db.all('books')).map(applyMeta))).sort((a, b) => (b.progress?.at || b.added) - (a.progress?.at || a.added));
@@ -147,13 +229,22 @@ async function renderLibrary() {
 
 function drawGrid() {
   const grid = $('#grid');
-  const list = visibleBooks();
+  let list = visibleBooks(), lastLang = null;
+  if (state.settings.libGroup) { // dil grupları: kitabı çok olan dil önce, grup içinde seçili sıra
+    const n = {};
+    for (const b of list) n[b.lang] = (n[b.lang] || 0) + 1;
+    list = list.map((b, i) => [b, i]).sort(([a, i], [b, j]) => n[b.lang] - n[a.lang] || fmtLang(a.lang || '?').localeCompare(fmtLang(b.lang || '?')) || i - j).map(([b]) => b);
+  }
   grid.replaceChildren();
   if (!list.length && state.books.length) grid.append(h('p', { class: 'muted' }, 'No books match.'));
   for (const b of list) {
     const pct = Math.round(b.progress?.pct || 0);
+    if (state.settings.libGroup && b.lang !== lastLang) {
+      lastLang = b.lang;
+      grid.append(h('h3', { class: 'grid-head' }, fmtLang(b.lang || '?') + ' ', h('small', {}, String(list.filter((x) => x.lang === b.lang).length))));
+    }
     grid.append(
-      h('div', { class: 'card' },
+      h('div', { class: 'card', 'data-id': b.id, 'data-lang': b.lang || '?' },
         h('button', { class: 'cover', onclick: () => (location.hash = '#/book/' + encodeURIComponent(b.id)) },
           h('img', { src: coverUrl(b), alt: b.title, onerror: (e) => fixCover(b.id, e.target) }),
           h('span', { class: 'lang' }, (b.lang || '?').toUpperCase()),
@@ -867,7 +958,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.9.1 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.10 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
@@ -954,6 +1045,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 (async function init() {
   state.settings = await getSettings();
   if (!state.settings.engine) { state.settings.engine = 'piper'; state.settings.targetLang = 'tr'; state.settings.speed = 1; await saveSettings(state.settings); }
+  lib.sort = $('#lib-sort').value = state.settings.libSort || 'recent';
+  showGroupPill();
   extras.applyReader();
   route();
   setTimeout(() => pollKaggle(), 2500);
