@@ -1,5 +1,5 @@
 // Medya oynatıcı: parça kuyruğu, önceden üretim, kilit ekranı (Media Session), ±30 sn, hız, uyku zamanlayıcı.
-import { db, saveMeta } from './db.js';
+import { db, saveMeta, coverSrc } from './db.js';
 import { ENGINES, voicePrefs, engineSignature, silentWav, primeSpeech } from './engines.js';
 import { cleanBook } from './clean.js';
 import { loadStudio, studioBlob } from './studio.js';
@@ -69,7 +69,7 @@ export class Player extends EventTarget {
     this.cleaned = cleanBook(content.chapters);
     this.content = { ...content, chapters: this.cleaned.chapters };
     this.settings = settings;
-    this.coverUrl = book.cover ? await blobToDataUrl(book.cover) : null;
+    this.coverUrl = coverSrc(book.id) || null;
     const pr = await this.latestProgress(book);
     const { pagesChanged, joinChanged } = this.cleaned;
     if (pagesChanged || joinChanged) {
@@ -99,7 +99,7 @@ export class Player extends EventTarget {
 
   /** Kitap adı/kapak değişince kilit ekranını yenile. */
   async refreshBookInfo() {
-    this.coverUrl = this.book.cover ? await blobToDataUrl(this.book.cover) : null;
+    this.coverUrl = coverSrc(this.book.id) || null;
     this.updateSession();
   }
 
@@ -590,13 +590,4 @@ export class Player extends EventTarget {
       navigator.mediaSession.playbackState = this.playing ? 'playing' : 'paused';
     } catch {}
   }
-}
-
-function blobToDataUrl(blob) {
-  return new Promise((resolve) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result);
-    r.onerror = () => resolve(null);
-    r.readAsDataURL(blob);
-  });
 }

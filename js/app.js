@@ -1,4 +1,4 @@
-import { db, getSettings, saveSettings, saveMeta, applyMeta, saveCover, deleteMeta } from './db.js';
+import { db, getSettings, saveSettings, saveMeta, applyMeta, saveCover, deleteMeta, coverSrc } from './db.js';
 import { importFile, placeholderCover } from './importers.js';
 import { Player } from './player.js';
 import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } from './engines.js';
@@ -27,7 +27,7 @@ function h(tag, attrs = {}, ...kids) {
 }
 const fmtLang = (l) => LANGS[l] || l;
 
-const state = { settings: {}, books: [], current: null, wordMode: false, coverUrls: new Map() };
+const state = { settings: {}, books: [], current: null, wordMode: false };
 const player = new Player();
 window.__player = player; // hata ayıklama için
 
@@ -76,11 +76,18 @@ $('#go-discover').onclick = $('#empty-discover').onclick = () => (location.hash 
 $('#go-settings').onclick = () => (location.hash = '#/settings');
 $('#back').onclick = () => (location.hash = '#/');
 
-function coverUrl(book) {
-  if (!book.cover) return '';
-  if (!state.coverUrls.has(book.id)) state.coverUrls.set(book.id, URL.createObjectURL(book.cover));
-  return state.coverUrls.get(book.id);
+const coverUrl = (book) => coverSrc(book.id);
+/** Kapak resmi açılamıyorsa (bozuk dosya) bir kez addan kapak yapıp yerine koyar. */
+const coverFixed = new Set();
+async function fixCover(id, img) {
+  if (!id || !img.getAttribute('src') || coverFixed.has(id)) return;
+  coverFixed.add(id);
+  const b = await freshBook({ id });
+  if (!b.title) return;
+  await saveCover(id, await placeholderCover(b.title, b.author)).catch(() => {});
+  img.src = coverSrc(id);
 }
+for (const s of ['#p-cover', '#mini-cover']) $(s).onerror = (e) => fixCover(state.current?.id, e.target);
 
 /** Kitapta bir konuma git (gerekirse önce kitabı aç). */
 async function goTo(b, ch, sent, cv = 2) {
@@ -148,7 +155,7 @@ function drawGrid() {
     grid.append(
       h('div', { class: 'card' },
         h('button', { class: 'cover', onclick: () => (location.hash = '#/book/' + encodeURIComponent(b.id)) },
-          h('img', { src: coverUrl(b), alt: b.title, loading: 'lazy' }),
+          h('img', { src: coverUrl(b), alt: b.title, onerror: (e) => fixCover(b.id, e.target) }),
           h('span', { class: 'lang' }, (b.lang || '?').toUpperCase()),
           pct > 0 ? h('div', { class: 'cbar' }, h('div', { style: `width:${pct}%` })) : null,
         ),
@@ -378,6 +385,18 @@ function editBookSheet(b) {
     try { setCover(await imageToCover(file.files[0])); } catch (e) { toast('⚠︎ ' + e.message, 5000); }
     file.value = '';
   } });
+  // Kapağı kitabın kendi dosyasından al (dosya yeniden eklenmez, yalnızca kapağı okunur)
+  const bookFile = h('input', { type: 'file', hidden: true, onchange: async () => {
+    const f = bookFile.files[0];
+    bookFile.value = '';
+    if (!f) return;
+    toast('Reading the cover…', 0);
+    try {
+      const res = await importFile(f);
+      if (!res.ownCover) throw new Error('This file has no cover image.');
+      setCover(await imageToCover(res.cover)); toast('Cover found. Tap Save to keep it.', 4000);
+    } catch (e) { toast('⚠︎ ' + e.message, 6000); }
+  } });
   const save = h('button', { class: 'sheet-btn primary', onclick: async () => {
     const name = title.value.trim();
     if (!name) { toast('Enter a title.'); title.focus(); return; }
@@ -391,7 +410,6 @@ function editBookSheet(b) {
       if (cover) await saveCover(fb.id, cover);
       Object.assign(fb, meta, cover ? { cover } : null);
       await db.put('books', fb).catch((e) => console.warn(e));
-      if (cover) { const old = state.coverUrls.get(b.id); state.coverUrls.delete(b.id); if (old) URL.revokeObjectURL(old); }
       if (state.current?.id === fb.id) {
         if (newLang) await player.applySettings(state.settings);
         await player.refreshBookInfo();
@@ -406,7 +424,8 @@ function editBookSheet(b) {
     h('h3', {}, 'Edit book details'),
     h('div', { class: 'editcover' }, img, h('div', {},
       h('label', { class: 'sheet-btn' }, '🖼 Choose cover', file),
-      h('button', { class: 'sheet-btn', onclick: async () => setCover(await placeholderCover(title.value.trim() || b.title, author.value.trim())) }, 'Make cover from title'))),
+      h('button', { class: 'sheet-btn', onclick: async () => setCover(await placeholderCover(title.value.trim() || b.title, author.value.trim())) }, 'Make cover from title'),
+      h('label', { class: 'sheet-btn' }, 'Get cover from book file (EPUB, PDF)', bookFile))),
     h('label', { class: 'field' }, h('span', {}, 'Title'), title),
     h('label', { class: 'field' }, h('span', {}, 'Author'), author),
     h('label', { class: 'field' }, h('span', {}, 'Book language (used for the voice)'), lang),
@@ -470,7 +489,7 @@ function updateMini() {
   const b = state.current;
   $('#mini').hidden = !b;
   if (!b) return;
-  $('#mini-cover').src = coverUrl(b);
+  if ($('#mini-cover').getAttribute('src') !== coverUrl(b)) $('#mini-cover').src = coverUrl(b);
   $('#mini-title').textContent = b.title;
   $('#mini-ch').textContent = player.content?.chapters[player.ch]?.title || '';
   $('#mini-play').textContent = player.playing ? '❚❚' : '▶︎';
@@ -848,7 +867,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.9 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.9.1 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur

@@ -19,6 +19,7 @@ export async function importFile(file, onStatus = () => {}) {
   if (!res.title) res.title = file.name.replace(/\.[^.]+$/, '');
   const allText = res.chapters.slice(0, 6).map((c) => c.paragraphs.join(' ')).join(' ');
   res.lang = normLang(res.lang) || detectLang(allText);
+  res.ownCover = !!res.cover;
   if (!res.cover) res.cover = await placeholderCover(res.title, res.author);
   return res;
 }
