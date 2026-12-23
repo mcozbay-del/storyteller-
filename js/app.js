@@ -4,7 +4,8 @@ import { Player } from './player.js';
 import { ENGINES, ENGINE_ORDER, DEFAULT_TONE, voicePrefs, loadVits, silentWav } from './engines.js';
 import { initExtras } from './extras.js';
 import { initDiscover } from './discover.js';
-import { makeJob, importStudio, deleteStudio } from './studio.js';
+import { deleteStudio } from './studio.js';
+import { kaggleSpeaks, waitSeconds, findUser, gpuLeft, planJob, startJob, checkJob, jobUrl } from './kaggle.js';
 import { cleanBook } from './clean.js';
 import { fmtDuration } from './stats.js';
 import { LANGS } from './text.js';
@@ -176,7 +177,7 @@ function bookMenu(b) {
     h('button', { class: 'sheet-btn primary', onclick: () => historySheet(b) }, '🕘 Listening history'),
     h('button', { class: 'sheet-btn', onclick: () => extras.bookmarksSheet(b) }, '🔖 Bookmarks'),
     inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.searchSheet(b) }, '🔍 Search in book') : null,
-    inPlayer ? h('button', { class: 'sheet-btn', onclick: () => studioSheet() }, '🎙 Studio voice (Kaggle)') : null,
+    inPlayer ? h('button', { class: 'sheet-btn', onclick: () => voiceSheet() }, '🎙 Voice for this book') : null,
     inPlayer ? h('button', { class: 'sheet-btn', onclick: () => extras.readerSheet() }, 'Aa Text & appearance') : null,
     h('button', { class: 'sheet-btn', onclick: () => editBookSheet(b) }, '✎ Edit book details'),
     h('button', { class: 'sheet-btn', onclick: async () => {
@@ -199,55 +200,147 @@ function bookMenu(b) {
   );
 }
 
-/* ---------- Stüdyo sesi (Kaggle) ---------- */
-function studioSheet() {
-  const ch = player.ch;
-  const saveJob = async (minutes) => {
-    const { job, seconds } = makeJob(player, minutes);
-    if (!job.parts.length) { toast('There is no text to read here.'); return; }
-    const name = `storyteller-job-${job.book.slice(0, 6)}-${job.ch + 1}.txt`;
-    const file = new File([JSON.stringify(job)], name, { type: 'text/plain' });
-    if (navigator.canShare?.({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; toast('⚠︎ ' + e.message, 5000); return; }
-    } else {
-      const url = URL.createObjectURL(file);
-      h('a', { href: url, download: name }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    }
-    toast(`Text for about ${fmtDuration(seconds)} of audio. Upload it to your Kaggle notebook.`, 6000);
-  };
-  const input = h('input', { type: 'file', hidden: true, onchange: async () => {
-    const f = input.files[0];
-    input.value = '';
-    if (!f) return;
-    toast('Adding audio…', 0);
+/* ---------- Kitabın sesi: ayarlardaki motor veya stüdyo sesi (Kaggle) ---------- */
+const kaggleCfg = () => (state.settings.kaggle = state.settings.kaggle || {});
+const cleanChapters = async (id) => {
+  if (state.current?.id === id && player.content) return player.content.chapters;
+  const content = await db.get('content', id);
+  return content ? cleanBook(content.chapters).chapters : null;
+};
+const studioSource = async (id) => {
+  const book = await freshBook({ id }), chapters = await cleanChapters(id);
+  return chapters && book.title ? { book, chapters } : null;
+};
+const hasStudio = async (id) => (await db.keys('kv')).some((k) => String(k).startsWith(`studio:${id}|`));
+
+function kaggleFields(onReady) {
+  const cfg = kaggleCfg();
+  const key = h('input', { type: 'password', value: cfg.key || '', placeholder: 'KGAT_…', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const user = h('input', { type: 'text', value: cfg.user || '', placeholder: 'your Kaggle username', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const msg = h('small', { class: 'muted' }, 'Kaggle Settings › API › Generate New Token. The username is in your Kaggle profile address. The token stays on this phone and is sent only to Kaggle.');
+  const btn = h('button', { class: 'sheet-btn primary', onclick: async () => {
+    const c = { key: key.value.trim(), user: user.value.trim().replace(/^.*kaggle\.com\/|^@/, '').replace(/\/.*$/, '').toLowerCase() };
+    if (!c.key) { toast('Paste the Kaggle token.'); return; }
+    btn.disabled = true; btn.textContent = 'Checking…';
     try {
-      const r = await importStudio(f, async (id) => {
-        const book = await freshBook({ id });
-        const content = await db.get('content', id);
-        return content ? { book, chapters: cleanBook(content.chapters).chapters } : null;
-      }, (m) => toast(m, 0));
-      if (state.current?.id === r.book.id) { await player.applySettings(state.settings); renderReader(); }
-      await goTo(r.book, r.ch, r.sentence);
-      toast('🎙 Studio audio is ready. Tap ▶︎ to listen.', 5000);
-    } catch (e) { toast('⚠︎ ' + e.message, 9000); }
-  } });
+      let left = null;
+      try { left = await gpuLeft(c); } catch (e) { if (e.status !== 429) throw e; } // 429: anahtar kabul edildi, yalnızca sık soruldu
+      c.user = (await findUser(c)) || c.user;
+      if (!c.user) { toast('Enter your Kaggle username too.', 5000); return; }
+      Object.assign(cfg, c); await saveSettings(state.settings);
+      toast(`✓ Kaggle connected as ${c.user}` + (left === null ? '' : ` · ${fmtDuration(left)} of free GPU time left this week`), 6000);
+      onReady?.();
+    } catch (e) { toast('⚠︎ ' + e.message, 8000); }
+    finally { btn.disabled = false; btn.textContent = 'Connect Kaggle'; }
+  } }, 'Connect Kaggle');
+  return [h('label', { class: 'field' }, h('span', {}, 'Kaggle token'), key), h('label', { class: 'field' }, h('span', {}, 'Kaggle username'), user), msg, btn];
+}
+
+async function voiceSheet() {
+  const b = state.current;
+  if (!b) return;
+  const kg = b.kg, ready = await hasStudio(b.id), engine = ENGINES[state.settings.engine || 'piper'].name;
+  const running = kg?.state === 'running';
+  const pick = async (on) => {
+    b.useStudio = on;
+    await saveMeta(b.id, { useStudio: on });
+    await player.applySettings(state.settings); renderReader(); updatePlayerUi(); highlight(true); closeSheet();
+    toast(on ? '🎙 Studio voice selected' : `🔊 ${engine} selected`);
+  };
+  const pct = kg?.total ? Math.floor(kg.ready / kg.total * 100) : 0;
+  const waitLeft = running ? Math.max(0, waitSeconds(kg.audio) - (Date.now() - kg.at) / 1000) : 0;
+  const status = running ? (ready ? `${pct}% ready. ` : 'Not ready yet. ') + (waitLeft > 60 ? `About ${fmtDuration(waitLeft)} left on Kaggle.` : 'Almost done on Kaggle.')
+    : kg?.state === 'error' ? '⚠︎ ' + kg.error
+    : ready ? (b.useStudio || kg?.state !== 'done' ? 'Ready' : '✓ Ready to choose') : 'Not made yet';
+  const option = (on, icon, name, sub, disabled) => h('button', { class: 'engine' + (on ? ' on' : ''), disabled, onclick: () => pick(icon === '🎙') },
+    h('div', { class: 'ehead' }, h('b', {}, `${icon} ${name}`), on ? h('span', { class: 'badges' }, h('i', { class: 'ok' }, 'selected')) : null), h('small', {}, sub));
   openSheet(
-    h('h3', {}, 'Studio voice (Kaggle)'),
-    h('p', { class: 'muted' }, `Chapter ${ch + 1}: ${player.content.chapters[ch].title}`),
-    h('p', { class: 'muted' }, '1. Save the text and upload it to your private Kaggle notebook.'),
-    h('button', { class: 'sheet-btn', onclick: () => saveJob(5) }, '⬆︎ Save text: 5 minutes from here'),
-    h('button', { class: 'sheet-btn', onclick: () => saveJob(0) }, '⬆︎ Save text: whole chapter'),
-    h('p', { class: 'muted' }, '2. When Kaggle is done, add the .zip file it made.'),
-    h('label', { class: 'sheet-btn primary' }, '⬇︎ Add audio file', input),
-    player.studio ? h('button', { class: 'sheet-btn danger', onclick: async () => {
-      if (!confirm('Delete the studio audio of this chapter?')) return;
-      await deleteStudio(player.book.id, ch);
-      await player.applySettings(state.settings); renderReader(); updatePlayerUi(); closeSheet(); toast('Studio audio deleted');
-    } }, '🗑 Delete studio audio of this chapter') : null,
-    h('p', { class: 'muted' }, 'Parts without studio audio are read by the voice engine chosen in Settings.'),
+    h('h3', {}, 'Voice for this book'),
+    h('div', { class: 'engines' },
+      option(!b.useStudio, '🔊', engine, 'The voice engine chosen in Settings'),
+      option(!!b.useStudio, '🎙', 'Studio voice', status, !ready)),
+    ready ? h('p', { class: 'muted' }, `Parts without studio voice are read by ${engine}.`) : null,
+    running ? h('p', { class: 'muted' }, 'You can close the app. New audio is downloaded whenever Storyteller is open.') : null,
+    running ? h('button', { class: 'sheet-btn', onclick: async () => { closeSheet(); toast('Checking Kaggle…', 0); toast(await pollKaggle(true) || 'No new audio yet.', 5000); } }, '↻ Check now') : null,
+    running ? h('a', { class: 'sheet-btn', href: jobUrl(kg), target: '_blank', rel: 'noopener' }, '↗ Open on Kaggle (to stop it)') : null,
+    running ? null : h('button', { class: 'sheet-btn primary', onclick: () => makeStudioSheet() }, ready || kg?.state === 'error' ? '🎙 Continue studio voice…' : '🎙 Make studio voice…'),
+    h('button', { class: 'sheet-btn', onclick: () => { closeSheet(); location.hash = '#/settings'; } }, '⚙︎ Voice engine settings'),
+    ready && !running ? h('button', { class: 'sheet-btn danger', onclick: async () => {
+      if (!confirm('Delete all studio audio of this book from this phone?')) return;
+      await deleteStudio(b.id); b.useStudio = false; b.kg = null; await saveMeta(b.id, { useStudio: false, kg: null });
+      await player.applySettings(state.settings); renderReader(); updatePlayerUi(); highlight(true); closeSheet(); toast('Studio audio deleted');
+    } }, '🗑 Delete studio audio') : null,
   );
 }
+
+/** Onay ekranı: ne kadar ses, ne kadar bekleme. İş yalnızca buradaki düğmeyle başlar. */
+async function makeStudioSheet() {
+  const b = state.current;
+  if (!kaggleSpeaks(b.lang || 'en')) { toast('The studio voice does not speak this language.', 5000); return; }
+  if (!kaggleCfg().key || !kaggleCfg().user) {
+    openSheet(h('h3', {}, 'Connect Kaggle (once)'), h('p', { class: 'muted' }, 'Kaggle makes the studio voice for free on your own account.'), ...kaggleFields(() => makeStudioSheet()));
+    return;
+  }
+  const info = h('p', { class: 'muted' }, '…');
+  let plan = null;
+  const start = h('button', { class: 'sheet-btn primary', disabled: true, onclick: async () => {
+    start.disabled = true; start.textContent = 'Starting…';
+    try {
+      const kg = await startJob(b, plan, kaggleCfg());
+      if (state.current && state.current.id === b.id) state.current.kg = kg;
+      closeSheet(); updatePlayerUi();
+      toast(`🎙 Started on Kaggle. Ready in about ${fmtDuration(waitSeconds(plan.seconds))}. You can close the app.`, 7000);
+    } catch (e) { start.disabled = false; start.textContent = 'Start on Kaggle'; toast('⚠︎ ' + e.message, 9000); }
+  } }, 'Start on Kaggle');
+  const refresh = async () => {
+    start.disabled = true;
+    plan = await planJob(b, player.content.chapters, scope.value, player.ch);
+    info.textContent = !plan.parts ? 'Studio voice is already made for this part.'
+      : `${fmtDuration(plan.seconds)} of audio, ready in about ${fmtDuration(waitSeconds(plan.seconds))}, about ${Math.ceil(plan.seconds * 0.0085)} MB on this phone.`
+        + (plan.skipped ? ` The book is long: this is the first part, ${fmtDuration(plan.skipped)} remains for a second round.` : '');
+    start.disabled = !plan.parts;
+  };
+  const scope = h('select', { onchange: refresh },
+    h('option', { value: 'chapter' }, `This chapter: ${player.content.chapters[player.ch].title}`),
+    player.ch ? h('option', { value: 'rest' }, 'From this chapter to the end') : null,
+    h('option', { value: 'book' }, 'Whole book'));
+  const quota = h('p', { class: 'muted' });
+  gpuLeft(kaggleCfg()).then((s) => (quota.textContent = `Free Kaggle GPU time left this week: ${fmtDuration(s)}`)).catch((e) => { if (e.status === 401) quota.textContent = '⚠︎ ' + e.message; });
+  openSheet(
+    h('h3', {}, 'Make studio voice'),
+    h('label', { class: 'field' }, h('span', {}, b.title), scope),
+    info, quota,
+    h('p', { class: 'muted' }, 'The text and the audio are kept private on your own Kaggle account.'),
+    start,
+  );
+  refresh();
+}
+
+/** Süren Kaggle işlerini denetler; uygulama açıkken dakikada bir çalışır. */
+let polling = false;
+async function pollKaggle(manual = false) {
+  if (polling || !navigator.onLine || !kaggleCfg().key) return manual ? 'Already checking…' : '';
+  polling = true;
+  let msg = '';
+  try {
+    const metas = Object.keys(localStorage).filter((k) => k.startsWith('meta:') && localStorage.getItem(k).includes('"state":"running"'));
+    for (const id of metas.map((k) => k.slice(5))) {
+      const book = await freshBook({ id });
+      if (!book.title || book.kg?.state !== 'running') continue;
+      try {
+        const step = (t) => { if (manual) toast(t, 0); };
+        if (!(await checkJob(book, kaggleCfg(), studioSource, step))) continue;
+        msg = book.kg.state === 'done' ? `🎙 Studio voice of “${book.title}” is ready. Tap the voice button to choose it.`
+          : book.kg.state === 'error' ? `⚠︎ Studio voice of “${book.title}”: ${book.kg.error}` : `🎙 “${book.title}”: ${Math.floor(book.kg.ready / book.kg.total * 100)}% ready`;
+        if (state.current?.id === id) { await player.refreshStudio(); updatePlayerUi(); }
+        if (!manual) toast(msg, 7000);
+      } catch (e) { console.warn(e); if (manual || (e.status === undefined || e.status === 401)) msg = '⚠︎ ' + e.message; }
+    }
+  } finally { polling = false; }
+  return msg;
+}
+setInterval(() => { if (document.visibilityState === 'visible') pollKaggle(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollKaggle(); });
 
 /** Seçilen görseli kapak boyutuna küçültür. */
 async function imageToCover(file) {
@@ -497,7 +590,7 @@ player.addEventListener('sleeptick', (e) => { $('#c-sleep').textContent = '☾ '
 $('#c-play').onclick = () => player.toggle();
 $('#c-back').onclick = () => player.seekSeconds(-30);
 $('#c-fwd').onclick = () => player.seekSeconds(30);
-$('#p-engine').onclick = () => (location.hash = '#/settings');
+$('#p-engine').onclick = () => voiceSheet();
 $('#c-prepare').onclick = () => {
   if (player.preparing) return;
   toast('Preparing the chapter in the background. Once done, it plays without gaps even with the screen locked.', 4500);
@@ -740,6 +833,7 @@ async function renderSettings() {
     h('h3', {}, 'Voice engine'), engineList,
     h('h3', {}, eng.name + ' settings'), cfgBox,
     h('h3', {}, 'Voice'), voiceBox,
+    h('h3', {}, 'Studio voice (Kaggle)'), h('div', { class: 'card-box' }, ...kaggleFields()),
     h('h3', {}, 'Playback'),
     h('div', { class: 'card-box' },
       h('label', { class: 'row' }, h('span', {}, 'Pause when car / Bluetooth / headphones disconnect'),
@@ -754,7 +848,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.8 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.9 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
@@ -843,5 +937,6 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
   if (!state.settings.engine) { state.settings.engine = 'piper'; state.settings.targetLang = 'tr'; state.settings.speed = 1; await saveSettings(state.settings); }
   extras.applyReader();
   route();
+  setTimeout(() => pollKaggle(), 2500);
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

@@ -11,7 +11,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const STUDIO_ONLY = {
   id: 'studio', name: 'Studio voice', lockScreen: true, multilingual: true, concurrency: 1,
   async voices() { return []; },
-  async synth() { throw new Error('No studio audio for this part yet. Choose another voice engine in Settings, or delete this chapter’s studio audio.'); },
+  async synth() { throw new Error('No studio audio for this part yet. Tap the voice button and choose the other voice.'); },
 };
 
 export class Player extends EventTarget {
@@ -136,7 +136,7 @@ export class Player extends EventTarget {
     const lang = this.book.lang || 'en';
     this.sentences = buildModel(chap, lang);
     this.engine = ENGINES[this.settings.engine || 'piper'];
-    this.studio = await loadStudio(this.book.id, this.ch, this.sentences);
+    this.studio = this.book.useStudio ? await loadStudio(this.book.id, this.ch, this.sentences) : null;
     // iPhone sesi dosya üretemez; stüdyo sesi olan bölümde yalnızca hazır parçalar çalınır
     if (this.studio && this.engine.id === 'system') this.engine = STUDIO_ONLY;
     this.voice = await this.resolveVoice();
@@ -162,6 +162,13 @@ export class Player extends EventTarget {
       } catch (e) { console.warn(e); }
     }
     return prefs;
+  }
+
+  /** Yeni stüdyo sesi indirildi: çalmayı bozmadan kullanıma al. */
+  async refreshStudio() {
+    if (!this.book?.useStudio) return;
+    if (this.studio) { const s = await loadStudio(this.book.id, this.ch, this.sentences); if (s && this.studio) this.studio.have = s.have; }
+    else if (!this.playing) await this.applySettings(this.settings);
   }
 
   /** Şu anki parça hazır stüdyo sesinden mi? */

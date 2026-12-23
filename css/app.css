@@ -166,6 +166,8 @@ textarea { resize: vertical; font-size: 14px; }
 .sheet-btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #1b120b; font-weight: 600; }
 .sheet-btn.danger { color: #ff7a6b; }
 .sheet-btn:disabled { opacity: .6; }
+a.sheet-btn { color: inherit; text-decoration: none; }
+.engine:disabled { opacity: .5; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; }
 .row select { width: auto; }
 .row input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--accent); }

@@ -2,7 +2,7 @@
 // Ses parçaları kv deposunda bayt olarak durur: `sa:KITAP|BOLUM|PARCA`, özet kayıt: `studio:KITAP|BOLUM`.
 import { db } from './db.js';
 import { openZip } from './zip.js';
-import { buildModel, makeChunks, estimateSeconds } from './text.js';
+import { buildModel, makeChunks } from './text.js';
 
 // Dikkat: bu değerler değişirse eski ses dosyalarının parça numaraları tutmaz
 const GRID = { maxChars: 250, crossParagraph: false, splitDialogue: false };
@@ -27,38 +27,30 @@ export async function loadStudio(id, ch, sentences) {
 
 export async function studioBlob(id, ch, i) {
   const r = await db.get('kv', audioKey(id, ch, i));
-  if (!r) throw new Error('This studio audio is missing. Add the audio file again.');
+  if (!r) throw new Error('This studio audio is missing. Make the studio voice again.');
   return new Blob([r.data], { type: r.type });
 }
 
-/** Kaggle'a yüklenecek iş dosyası. minutes: şu anki yerden bu kadar dakika; 0 = bölümün tamamı. */
-export function makeJob(player, minutes) {
-  const chunks = studioChunks(player.sentences);
-  let from = 0, to = chunks.length;
-  if (minutes) {
-    const cur = player.currentSentence();
-    from = Math.max(0, chunks.findIndex((c) => cur < c.end));
-    let sec = 0;
-    for (to = from; to < chunks.length && sec < minutes * 60; to++) sec += estimateSeconds(chunks[to].text);
-  }
-  const parts = chunks.map((c, i) => ({ i, text: c.text, pause: c.pauseAfter || 0, scene: c.scene })).slice(from, to).filter((c) => !c.scene && c.text.trim());
-  const seconds = parts.reduce((a, c) => a + estimateSeconds(c.text), 0);
-  return {
-    seconds,
-    job: { format: 'storyteller-job', v: 1, book: player.book.id, title: player.book.title, lang: player.book.lang || 'en', ch: player.ch,
-      chapter: player.content.chapters[player.ch].title, print: fingerprint(chunks), parts: parts.map(({ i, text, pause }) => ({ i, text, pause })) },
-  };
+/** Bölümün ses parçaları ve metin parmak izi */
+export function bookChunks(chapter, lang) {
+  const chunks = studioChunks(buildModel(chapter, lang || 'en'));
+  return { chunks, print: fingerprint(chunks) };
+}
+/** Bölümde sesi hazır parçaların numaraları */
+export async function studioHave(id, ch, print) {
+  const m = await db.get('kv', metaKey(id, ch)).catch(() => null);
+  return new Set(m && m.print === print ? m.have : []);
 }
 
 /** Kaggle'dan gelen .zip dosyasını kaydeder. chaptersOf(bookId) → { book, chapters } (temizlenmiş metin) */
 export async function importStudio(file, chaptersOf, onStatus = () => {}) {
   let zip, m;
   try { zip = await openZip(await file.arrayBuffer()); m = JSON.parse(await zip.readText('manifest.json')); } catch { m = null; }
-  if (m?.format !== 'storyteller-audio') throw new Error('This is not a Storyteller audio file. Choose the .zip made by the Kaggle notebook.');
+  if (m?.format !== 'storyteller-audio') throw new Error('The audio file from Kaggle is damaged.');
   const src = await chaptersOf(m.book);
   if (!src) throw new Error(`The book “${m.title}” is not in this library.`);
   const chunks = studioChunks(buildModel(src.chapters[m.ch], src.book.lang || 'en'));
-  if (fingerprint(chunks) !== m.print) throw new Error('The book text or language has changed since this audio was made. Save the text file again.');
+  if (fingerprint(chunks) !== m.print) throw new Error('The book text or language has changed since this audio was made. Start it again.');
   const old = await db.get('kv', metaKey(m.book, m.ch));
   const have = new Set(old?.print === m.print ? old.have : []);
   if (old && old.print !== m.print) await deleteStudio(m.book, m.ch); // metnin eski hâline ait sesler
@@ -72,7 +64,7 @@ export async function importStudio(file, chaptersOf, onStatus = () => {}) {
   }
   if (!n) throw new Error('The file contains no audio.');
   await db.put('kv', { print: m.print, have: [...have] }, metaKey(m.book, m.ch)); // en son: yarım kalan aktarım görünmez
-  return { book: src.book, ch: m.ch, chapter: m.chapter, first: Math.min(...m.parts.map((p) => p.i)), sentence: chunks[Math.min(...m.parts.map((p) => p.i))].start, seconds: m.seconds };
+  return { ch: m.ch, parts: n };
 }
 
 /** ch verilmezse kitabın bütün stüdyo sesleri silinir. */
