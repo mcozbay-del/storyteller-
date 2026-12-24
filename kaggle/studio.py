@@ -134,6 +134,9 @@ def isci(job, no, adet, klasor):
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
     logging.disable(logging.WARNING)
     dev = "cuda" if torch.cuda.is_available() else "cpu"; dt = torch.float16 if dev == "cuda" else torch.float32
+    # İki kart aynı anda kurulursa ortak dosyalarda çakışıp biri çöküyor: sırayla yükle
+    import fcntl
+    kilit = open("/tmp/yukleme.kilit", "w"); fcntl.flock(kilit, fcntl.LOCK_EX)
     model = ChatterboxMultilingualTTS.from_pretrained(device=dev); sr = model.sr; dil = job["lang"]
     ad = os.environ.get("KONTROL_MODELI", "openai/whisper-large-v3-turbo")
     kulak_p = WhisperProcessor.from_pretrained(ad); kulak = WhisperForConditionalGeneration.from_pretrained(ad, dtype=dt).to(dev).eval()
@@ -159,9 +162,11 @@ def isci(job, no, adet, klasor):
         if hiz > HEDEF * 1.04: w = tempo(w, sr, max(0.78, HEDEF / hiz))
         w = w * min(4.0, 0.1 / max(1e-4, float(np.sqrt((w ** 2).mean())))); w = w * min(1.0, 0.95 / max(1e-4, abs(w).max()))
         return w, hata, d + 1
+    kilit.close()
     print(f"kart {no + 1} hazır", flush=True)
     for p in job["parts"][no::adet]:
         yol0 = f"{klasor}/{p['no']:06d}"
+        if os.path.exists(yol0 + ".json"): continue  # yeniden başlatıldıysa kaldığı yerden
         try:
             r = [uret(x) for x in bol(sayilar(p["text"], dil))]
             es = np.zeros(int(sr * 0.15), "float32"); dizi = []
@@ -223,7 +228,8 @@ def ana(is_yolu):
         subprocess.run([PY, "-W", "ignore", "-c", "from huggingface_hub import snapshot_download as s; s('ResembleAI/chatterbox', allow_patterns=['ve.pt','t3_mtl23ls_v2.safetensors','s3gen.pt','grapheme_mtl_merged_expanded_v1.json','conds.pt','Cangjie5_TC.json']); s('openai/whisper-large-v3-turbo', allow_patterns=['*.json','*.txt','model.safetensors'])"], check=True, stderr=subprocess.DEVNULL)
     json.dump(index0, open(depo + "/index.json", "w")); yukle(depo, job["dataset"])  # depo sorunu varsa hemen ortaya çıksın
     t1 = time.time(); log = [open(f"/tmp/isci{k}.log", "w") for k in range(kart)]
-    P = [subprocess.Popen([PY, "-W", "ignore", __file__, "--isci", str(k), str(kart), klasor], env={**os.environ, "CUDA_VISIBLE_DEVICES": str(k)}, stdout=log[k], stderr=subprocess.STDOUT) for k in range(kart)]
+    baslat = lambda k: subprocess.Popen([PY, "-W", "ignore", __file__, "--isci", str(k), str(kart), klasor], env={**os.environ, "CUDA_VISIBLE_DEVICES": str(k)}, stdout=log[k], stderr=subprocess.STDOUT)
+    P = [baslat(k) for k in range(kart)]; hak = [3] * kart
     R, bitti, index = {}, set(), index0
     def paketle(son):
         """Hazır parçaları bölüm bölüm küçük paketlere koyup Kaggle deposuna yükler."""
@@ -252,6 +258,9 @@ def ana(is_yolu):
         baglantilar(job, index)
     boy = [len(p["text"]) for p in J]; toplam = sum(boy); son_yazi = 0; hedef = 5 * 60
     while True:
+        for k, p in enumerate(P):
+            if p.poll() not in (0, None) and hak[k]:
+                hak[k] -= 1; print(f"kart {k + 1} durdu, yeniden başlatılıyor", flush=True); time.sleep(5); P[k] = baslat(k)
         calisan = any(p.poll() is None for p in P)
         for f in glob.glob(klasor + "/*.json"):
             n = int(os.path.basename(f)[:6])
