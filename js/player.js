@@ -21,6 +21,10 @@ export class Player extends EventTarget {
     this.audio.preload = 'auto';
     this.audio.setAttribute('playsinline', '');
     this.silenceUrl = URL.createObjectURL(silentWav(500));
+    // blob: adresi iOS'ta uzun beklemeden sonra geçersizleşebiliyor
+    const fr = new FileReader();
+    fr.onload = () => { this.silenceUrl = fr.result; };
+    fr.readAsDataURL(silentWav(500));
     this.playing = false;
     this.token = 0;
     this.urls = new Map();     // i -> Promise<url>
@@ -37,18 +41,28 @@ export class Player extends EventTarget {
     this.pausedAt = null;      // akıllı geri sarma için
     this.lastTick = Date.now();
     this.ownPauses = 0;
+    this.audio.addEventListener('playing', () => { this.ownPauses = 0; });
     this.audio.addEventListener('pause', () => {
       if (this.ownPauses > 0) { this.ownPauses--; return; }
-      // Kulaklık/araba bağlantısı kesilince veya Siri/arama araya girince sistem duraklatır
-      if (this.playing && !this.audio.ended && this.engine?.id !== 'system') {
-        this.playing = false; this.pausedAt = Date.now(); this.token++; this.waiting = false; this.audio.loop = false;
-        this.emit('state'); this.updateSession();
-        this.saveProgress(); this.addHistory();
-      }
+      if (!this.audio.ended) this.systemPaused();
     });
+    /* Arama, Siri, alarm: iOS bitince sesi kendisi başlatır ('play') ya da yalnızca haber verir (audioSession).
+       Kulaklık/araba bağlantısının kopması kesinti sayılmaz; o durumda kendiliğinden devam edilmez. */
+    this.sysPausedAt = 0;      // sistemin duraklattığı an
+    this.interrupted = 0;      // bunun bir kesinti (arama vb.) olduğu biliniyorsa aynı an
+    this.audio.addEventListener('play', () => {
+      if (!this.playing && this.sysPausedAt && Date.now() - this.sysPausedAt < 7200000) this.play();
+    });
+    const session = this.session = navigator.audioSession;
+    try { if (session) session.type = 'playback'; } catch {}
+    session?.addEventListener?.('statechange', () => {
+      if (session.state === 'interrupted') { if (Date.now() - this.sysPausedAt < 3000) this.interrupted = this.sysPausedAt; } else this.resumeInterrupted();
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.resumeInterrupted(); });
     // Ses çıkışı değişince (araba/Bluetooth/kulaklık bağlantısı kesildi) duraklat
     try {
       navigator.mediaDevices?.addEventListener('devicechange', () => {
+        if (this.settings?.pauseOnDeviceChange !== false) this.interrupted = 0;
         if (this.playing && this.settings?.pauseOnDeviceChange !== false) {
           this.pause();
           this.emit('notice', 'Audio device changed, so playback was paused.');
@@ -57,6 +71,24 @@ export class Player extends EventTarget {
     } catch {}
     setInterval(() => { this.checkSleep(); this.countListening(); }, 1000);
     this.setupMediaSession();
+  }
+
+  /** Çalmayı biz değil sistem durdurdu. */
+  systemPaused() {
+    if (!this.playing || this.engine?.id === 'system') return;
+    this.playing = false; this.pausedAt = this.sysPausedAt = Date.now(); this.token++; this.waiting = false; this.audio.loop = false;
+    this.interrupted = this.session?.state === 'interrupted' ? this.sysPausedAt : 0;
+    this.emit('waiting', false);
+    this.emit('state'); this.updateSession();
+    this.saveProgress(); this.addHistory();
+  }
+
+  /** Kesinti bittiyse (en çok 30 dk önce başlamışsa) kaldığı yerden sürdürür. */
+  resumeInterrupted() {
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = setTimeout(() => { // iOS'un kendi başlatmasına öncelik ver
+      if (!this.playing && this.interrupted && this.session?.state !== 'interrupted' && Date.now() - this.interrupted < 1800000) this.play();
+    }, 700);
   }
 
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -119,6 +151,7 @@ export class Player extends EventTarget {
   async applySettings(settings) {
     const wasPlaying = this.playing;
     this.stop();
+    this.next = null;
     this.settings = settings;
     const fin = this.finished;
     if (this.book) { await this.loadChapter(this.ch, this.currentSentence()); this.finished = fin; }
@@ -131,17 +164,13 @@ export class Player extends EventTarget {
     this.token++;
     this.chapterToken = (this.chapterToken || 0) + 1;
     this.revokeAll();
-    this.ch = Math.max(0, Math.min(ch, this.content.chapters.length - 1));
-    const chap = this.content.chapters[this.ch];
-    const lang = this.book.lang || 'en';
-    this.sentences = buildModel(chap, lang);
-    this.engine = ENGINES[this.settings.engine || 'piper'];
-    this.studio = this.book.useStudio ? await loadStudio(this.book.id, this.ch, this.sentences) : null;
-    // iPhone sesi dosya üretemez; stüdyo sesi olan bölümde yalnızca hazır parçalar çalınır
-    if (this.studio && this.engine.id === 'system') this.engine = STUDIO_ONLY;
-    this.voice = await this.resolveVoice();
-    this.sig = engineSignature(this.settings, this.engine.id, lang) + (this.studio ? '-st' : '');
-    this.chunks = this.studio ? this.studio.chunks : makeChunks(this.sentences, this.engine.chunk);
+    ch = Math.max(0, Math.min(ch, this.content.chapters.length - 1));
+    const next = this.next?.key === `${this.book.id}|${ch}` ? this.next : null;
+    this.next = null;
+    const c = (next && await next.built.catch(() => null)) || await this.buildChapter(ch);
+    this.blobJobs = new Map(next?.first ? [[0, next.first]] : []); // önceki bölümün süren işleri karışmasın
+    this.ch = ch;
+    Object.assign(this, c);
     this.idx = chunkIndexForSentence(this.chunks, sent);
     this.durations.clear();
     this.loadedIdx = -1;
@@ -151,12 +180,39 @@ export class Player extends EventTarget {
     this.purgeAudio();
   }
 
-  async resolveVoice() {
+  async buildChapter(ch) {
+    const lang = this.book.lang || 'en', settings = this.settings;
+    const sentences = buildModel(this.content.chapters[ch], lang);
+    let engine = ENGINES[settings.engine || 'piper'];
+    const studio = this.book.useStudio ? await loadStudio(this.book.id, ch, sentences) : null;
+    // iPhone sesi dosya üretemez; stüdyo sesi olan bölümde yalnızca hazır parçalar çalınır
+    if (studio && engine.id === 'system') engine = STUDIO_ONLY;
+    const voice = await this.resolveVoice(engine);
+    const sig = engineSignature(settings, engine.id, lang) + (studio ? '-st' : '');
+    return { sentences, engine, studio, voice, sig, chunks: studio ? studio.chunks : makeChunks(sentences, engine.chunk) };
+  }
+
+  /** Bölüm biterken sonrakini ve ilk sesini hazırlar: arka planda boşluk kalırsa iOS uygulamayı durdurur. */
+  prepareNext() {
+    const ch = this.ch + 1, key = `${this.book.id}|${ch}`;
+    if (ch >= this.content.chapters.length || this.next?.key === key || this.sleepAt === 'chapter') return;
+    const next = this.next = { key, built: this.buildChapter(ch) };
+    next.built.then(async (c) => {
+      if (c.engine.id === 'system' || !c.chunks.length) return;
+      // Bu bölümün son sesleri üretilirken araya girme (Piper aynı anda tek iş yapar)
+      while (this.next === next && this.inflight > 0) await sleep(100);
+      if (this.next !== next) return;
+      const job = next.first = this.makeBlob(c, ch, 0);
+      job.catch(() => { next.first = null; if (this.blobJobs.get(0) === job) this.blobJobs.delete(0); });
+    }).catch(() => { if (this.next === next) this.next = null; });
+  }
+
+  async resolveVoice(engine = this.engine) {
     const lang = this.book.lang || 'en';
-    const prefs = { ...voicePrefs(this.settings, this.engine.id, lang) };
+    const prefs = { ...voicePrefs(this.settings, engine.id, lang) };
     if (!prefs.main) {
       try {
-        const list = await this.engine.voices(lang, this.settings[this.engine.id] || {});
+        const list = await engine.voices(lang, this.settings[engine.id] || {});
         const pick = list.find((v) => /medium/.test(v.id)) || list.find((v) => /★/.test(v.name)) || list[0];
         prefs.main = pick?.id;
       } catch (e) { console.warn(e); }
@@ -166,6 +222,7 @@ export class Player extends EventTarget {
 
   /** Yeni stüdyo sesi indirildi: çalmayı bozmadan kullanıma al. */
   async refreshStudio() {
+    this.next = null;
     if (!this.book?.useStudio) return;
     if (this.studio) { const s = await loadStudio(this.book.id, this.ch, this.sentences); if (s && this.studio) this.studio.have = s.have; }
     else if (!this.playing) await this.applySettings(this.settings);
@@ -177,38 +234,38 @@ export class Player extends EventTarget {
   currentSentence() { return this.chunks?.[this.idx]?.start || 0; }
 
   /* ---------- Ses üretimi ve önbellek ---------- */
-  ctxFor(i) {
+  ctxFor(i, c = this) {
     return {
-      cfg: this.settings[this.engine.id] || {},
-      voice: this.voice,
+      cfg: this.settings[c.engine.id] || {},
+      voice: c.voice,
       lang: this.book.lang || 'en',
       speed: this.speed,
-      prevText: this.chunks[i - 1]?.text.slice(-300),
-      nextText: this.chunks[i + 1]?.text.slice(0, 300),
+      prevText: c.chunks[i - 1]?.text.slice(-300),
+      nextText: c.chunks[i + 1]?.text.slice(0, 300),
       onDownload: (p) => this.emit('download', p),
     };
   }
 
-  cacheKey(i) { return `${this.book.id}|${this.sig}|${this.ch}|${i}`; }
-
   ensureBlob(i) {
     if (this.blobJobs.has(i)) return this.blobJobs.get(i);
-    const c = this.chunks[i];
-    const key = this.cacheKey(i);
-    const bookId = this.book.id, ch = this.ch;
-    const job = (async () => {
-      if (c.scene) return silentWav(c.pauseAfter);
-      if (this.studio?.have.has(i)) return studioBlob(bookId, ch, i);
-      let blob = await db.get('audio', key).catch(() => null);
-      if (!blob) {
-        blob = await this.engine.synth(c, this.ctxFor(i));
-        db.put('audio', blob, key).catch(() => {});
-      }
-      return blob;
-    })();
-    this.blobJobs.set(i, job);
-    job.then(() => this.blobJobs.delete(i), () => this.blobJobs.delete(i));
+    const jobs = this.blobJobs, job = this.makeBlob(this, this.ch, i);
+    jobs.set(i, job);
+    job.then(() => jobs.delete(i), () => jobs.delete(i));
     return job;
+  }
+
+  /** c: bölümün kurulumu (buildChapter sonucu ya da oynatıcının kendisi) */
+  async makeBlob(c, ch, i) {
+    const x = c.chunks[i], bookId = this.book.id, engine = c.engine, key = `${bookId}|${c.sig}|${ch}|${i}`;
+    const ctx = this.ctxFor(i, c); // beklerken bölüm değişebilir
+    if (x.scene) return silentWav(x.pauseAfter);
+    if (c.studio?.have.has(i)) return studioBlob(bookId, ch, i);
+    let blob = await db.get('audio', key).catch(() => null);
+    if (!blob) {
+      blob = await engine.synth(x, ctx);
+      db.put('audio', blob, key).catch(() => {});
+    }
+    return blob;
   }
 
   getUrl(i) {
@@ -228,7 +285,7 @@ export class Player extends EventTarget {
     for (let j = this.idx; j < Math.min(this.chunks.length, this.idx + ahead) && this.inflight < conc; j++) {
       if (this.urls.has(j)) continue;
       this.inflight++;
-      this.getUrl(j).catch(() => {}).finally(() => { this.inflight--; if (tok === this.token) this.pump(); });
+      this.getUrl(j).catch(() => {}).finally(() => { this.inflight = Math.max(0, this.inflight - 1); if (tok === this.token) this.pump(); });
     }
     // eski URL'leri bırak
     for (const [j, p] of this.urls) {
@@ -282,6 +339,7 @@ export class Player extends EventTarget {
   play() {
     if (!this.book) return;
     this.finished = false;
+    this.sysPausedAt = this.interrupted = 0;
     this.smartRewind();
     if (this.engine.id === 'system') { primeSpeech(); this.playing = true; this.emit('state'); this.updateSession(); this.playSystem(); return; }
     // iOS: dokunma anında ses öğesini "aç"
@@ -302,6 +360,7 @@ export class Player extends EventTarget {
 
   pause() {
     if (this.playing) this.pausedAt = Date.now();
+    this.sysPausedAt = this.interrupted = 0;
     this.playing = false;
     this.token++;
     this.waiting = false;
@@ -317,38 +376,47 @@ export class Player extends EventTarget {
 
   stop() {
     if (this.playing) this.pause();
+    this.sysPausedAt = this.interrupted = 0;
     this.audio.removeAttribute('src');
     this.loadedIdx = -1;
   }
 
   playFailed(e) {
     console.warn(e);
+    if (!this.playing) return;
+    if (e?.name === 'AbortError') { this.systemPaused(); return; } // başlarken kesinti geldi
     this.playing = false;
     this.emit('state');
+    this.updateSession();
     if (e?.name === 'NotAllowedError') this.emit('error', 'Tap ▶︎ to play.');
   }
 
-  async playCurrent() {
+  /** Ses hazır olana dek sessizlik çalar; ses oturumu kapanırsa iOS arka planda uygulamayı durdurur. */
+  holdSilence() {
+    if (this.waiting) return;
+    this.waiting = true;
+    this.emit('waiting', true);
+    this.loadedIdx = -1;
+    this.audio.loop = true;
+    this.audio.src = this.silenceUrl;
+    this.audio.play().catch(() => {});
+  }
+
+  async playCurrent(retry = false) {
     const tok = ++this.token;
     if (this.idx >= this.chunks.length) return this.chapterEnded();
     this.emit('chunk');
     this.saveProgress();
     this.pump();
+    if (this.idx >= this.chunks.length - 4) this.prepareNext();
     const urlP = this.getUrl(this.idx);
     let url = await Promise.race([urlP.catch(() => null), sleep(120).then(() => undefined)]);
     if (url === undefined) {
-      // hazır değil: sessizlik döngüsü ile ses oturumunu canlı tut
-      this.waiting = true;
-      this.emit('waiting', true);
-      this.audio.loop = true;
-      this.audio.src = this.silenceUrl;
-      this.audio.play().catch(() => {});
+      this.holdSilence();
       try { url = await urlP; } catch (e) { url = null; this.lastError = e; }
-      this.waiting = false;
-      this.audio.loop = false;
-      this.emit('waiting', false);
     }
     if (tok !== this.token || !this.playing) return;
+    if (this.waiting) { this.waiting = false; this.audio.loop = false; this.emit('waiting', false); }
     if (!url) {
       let err = this.lastError;
       try { await urlP; } catch (e) { err = e; }
@@ -362,7 +430,12 @@ export class Player extends EventTarget {
     const expressive = this.engine.id === 'piper' && c.excl && !this.onStudio ? 1.04 : 1;
     this.audio.playbackRate = this.speed * expressive;
     this.audio.defaultPlaybackRate = this.audio.playbackRate;
-    try { await this.audio.play(); } catch (e) { if (tok === this.token) this.playFailed(e); }
+    try { await this.audio.play(); } catch (e) {
+      if (tok !== this.token) return;
+      // Uzun aradan sonra hazır ses adresi geçersiz kalmış olabilir: bir kez yeniden hazırla
+      if (e?.name === 'NotSupportedError' && !retry) { this.urls.delete(this.idx); this.playCurrent(true); return; }
+      this.playFailed(e);
+    }
   }
 
   onEnded() {
@@ -404,11 +477,13 @@ export class Player extends EventTarget {
       this.emit('finished');
       return;
     }
-    const wasPlaying = this.playing;
+    if (this.engine.id !== 'system') this.holdSilence();
     this.addHistory();
     await this.loadChapter(this.ch + 1, 0);
-    this.playing = wasPlaying;
-    if (wasPlaying) this.engine.id === 'system' ? this.playSystem() : this.playCurrent();
+    if (!this.playing) return; // bu arada duraklatıldı
+    if (this.engine.id !== 'system') { this.playCurrent(); return; }
+    if (this.waiting) { this.waiting = false; this.ownPauses++; this.audio.pause(); this.audio.loop = false; this.emit('waiting', false); }
+    this.playSystem();
   }
 
   /* ---------- Gezinme ---------- */

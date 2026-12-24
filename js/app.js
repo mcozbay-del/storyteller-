@@ -981,7 +981,7 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.11 · books and keys stay on this device'),
+    h('p', { class: 'muted center' }, 'Storyteller v1.11.1 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur
