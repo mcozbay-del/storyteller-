@@ -258,3 +258,10 @@ mark { background: var(--hl); color: var(--accent); }
 .editcover img { width: 84px; height: 126px; object-fit: cover; border-radius: 6px; background: var(--bg3); flex: none; }
 .editcover > div { flex: 1; }
 .sheet .field { margin: 10px 0; }
+
+.who-row { display: flex; gap: 8px; align-items: center; }
+.who-row select { flex: 1; min-width: 0; }
+.who-row .pill { white-space: nowrap; }
+.check-row { display: flex; gap: 10px; align-items: center; }
+.check-row[hidden] { display: none; }
+.check-row input { width: 20px; height: 20px; flex: none; }

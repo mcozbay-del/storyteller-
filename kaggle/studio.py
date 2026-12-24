@@ -75,6 +75,52 @@ def kirp(w, sr):
     f, g = min(len(w) // 4, sr // 100), min(len(w) // 3, sr * 6 // 100)
     w[:f] *= np.linspace(0, 1, f); w[-g:] *= np.linspace(1, 0, g) ** 1.5
     return w
+def seviye(w, sr):
+    """10 ms'lik dilimlerde ses düzeyi (dB)."""
+    a = sr // 100; n = len(w) // a
+    e = 20 * np.log10(np.sqrt((w[:n * a].reshape(n, a) ** 2).mean(1)) + 1e-6)
+    return np.convolve(np.pad(e, 1, mode="edge"), np.ones(3) / 3, "valid")
+def kuyruk(w, sr, ref, oku):
+    """Kısaldıkça yeniden bakar: uzun hışırtıda ilk dinleme yanıltabiliyor."""
+    for _ in range(3):
+        n = kuyruk1(w, sr, ref, oku)
+        if n >= len(w): break
+        w = w[:n]
+    return len(w)
+def kuyruk1(w, sr, ref, oku):
+    """Model bazen cümle bittikten sonra durmayıp hışırtı üretir. Sondan kısaltarak dinletir:
+    metin hâlâ eksiksiz duyuluyorsa kesilen yer konuşma değildir. oku(liste) → sade metinler.
+    Dönüş: konuşmanın bittiği örnek sayısı (kesilecek bir şey yoksa len(w))."""
+    sn = len(w) / sr; e = seviye(w, sr); ust = np.percentile(e, 90)
+    ses = np.where(e > ust - 40)[0]
+    if sn < 1 or len(ref) < 4 or not len(ses): return len(w)
+    son = min(sn, (ses[-1] + 1) / 100)  # sondaki sessiz duraklama hariç
+    def saglam(kes):
+        kes = [k for k in kes if son - k > 0.5]
+        if not kes: return []
+        y = oku([w] + [w[:int((son - k) * sr)] for k in kes]); tam = fark_orani(ref, y[0])
+        # Son harfler de duyulmalı: yarım kalan son sözcük kabul edilmez
+        return [k for k, m in zip(kes, y[1:]) if fark_orani(ref, m) <= tam + 1e-9 and m[-3:] == ref[-3:]]
+    en = 0
+    for k, adim in ((saglam([0.3, 0.6, 1.0, 1.5, 2.2, 3.0, 4.0, 5.5, 7.5, 10.0]), 0), (None, 1)):
+        if adim:
+            if not en: break
+            ust_k = next((x for x in (0.6, 1.0, 1.5, 2.2, 3.0, 4.0, 5.5, 7.5, 10.0) if x > en), en + 1)
+            k = saglam(list(np.arange(en + 0.1, ust_k, 0.1)))
+        en = max([en] + k)
+    if en < 0.35: return len(w)
+    # Whisper yarım son heceyi tamamlayabiliyor: kesim, sonraki 0,7 sn içindeki en sessiz 0,1 sn'lik aralığa konur.
+    # Son hecenin ardındaki sessizlik daha derinse (hışırtı yoksa) hiçbir şey kesilmemiş olur.
+    d = np.convolve(np.pad(np.maximum(e, ust - 45), 5, mode="edge"), np.ones(10) / 10, "valid")
+    i = int((son - en) * 100); d = d[i:i + 70]
+    if len(d) < 5: return len(w)
+    j = i + int(np.where(d <= d.min() + 2)[0][0])
+    # Aralık yeterince sessiz değilse konuşmanın ortasıdır; dokunma
+    if d.min() > ust - 14 or son - j / 100 < 0.15: return len(w)
+    return min(len(w), (j + 1) * sr // 100)
+def kes(w, sr, son):
+    if son >= len(w): return w
+    w = w[:son].copy(); g = min(son, sr * 5 // 100); w[-g:] *= np.linspace(1, 0, g); return w
 def tempo(w, sr, oran):
     """Perdeyi bozmadan yavaşlatır/hızlandırır."""
     r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "-", "-af", f"atempo={oran:.3f}", "-f", "f32le", "-"], input=w.astype("float32").tobytes(), capture_output=True)
@@ -91,17 +137,21 @@ def isci(job, no, adet, klasor):
     model = ChatterboxMultilingualTTS.from_pretrained(device=dev); sr = model.sr; dil = job["lang"]
     ad = os.environ.get("KONTROL_MODELI", "openai/whisper-large-v3-turbo")
     kulak_p = WhisperProcessor.from_pretrained(ad); kulak = WhisperForConditionalGeneration.from_pretrained(ad, dtype=dt).to(dev).eval()
-    def dinle(w):
-        x = kulak_p(librosa.resample(w, orig_sr=sr, target_sr=16000), sampling_rate=16000, return_tensors="pt").input_features.to(dev, dt)
+    def oku(L):
+        x = kulak_p([librosa.resample(w, orig_sr=sr, target_sr=16000) for w in L], sampling_rate=16000, return_tensors="pt").input_features.to(dev, dt)
         with torch.inference_mode(): y = kulak.generate(x, language=dil, task="transcribe", max_new_tokens=400)
-        return kulak_p.batch_decode(y, skip_special_tokens=True)[0]
+        return [duz(t, dil) for t in kulak_p.batch_decode(y, skip_special_tokens=True)]
+    ses_ornegi = job.get("voice")  # {file, ex, cfg}: başka bir seslendirici
+    ex, cfg = 0.5, 0.5
+    if ses_ornegi:
+        ex, cfg = ses_ornegi["ex"], ses_ornegi["cfg"]; model.prepare_conditionals(ses_ornegi["file"], exaggeration=ex)
     def uret(t):
         """En çok 4 kez dener; doğru okunan ve hızı makul olanı seçer."""
         en_iyi = None; ref = duz(t, dil); kisa = len(ref) < 10
         for d in range(4):
-            w = kirp(model.generate(t, language_id=dil, cfg_weight=0.5 if d < 2 else 0.3, temperature=0.8 if d < 2 else 0.65).squeeze(0).numpy(), sr)
+            w = kirp(model.generate(t, language_id=dil, exaggeration=ex, cfg_weight=cfg if d < 2 else min(cfg, 0.3), temperature=0.8 if d < 2 else 0.65).squeeze(0).numpy(), sr)
+            hata = fark_orani(ref, oku([w])[0]); w = kes(w, sr, kuyruk(w, sr, ref, oku))  # cümleden sonraki hışırtı
             hiz = len(t) / (len(w) / sr)
-            hata = fark_orani(ref, duz(dinle(w), dil))
             puan = hata * 5 + max(0, abs(np.log(hiz / DOGAL)) - (0.8 if kisa else 0.25))
             if en_iyi is None or puan < en_iyi[0]: en_iyi = (puan, w, hata, hiz)
             if hata <= 0.06 and (6 if kisa else 11) < hiz < 24: break
@@ -160,7 +210,7 @@ def ana(is_yolu):
             if a["text"] and not re.search(r"[.!?…:;,\"'”’»)]$", a["text"]) and c and c["i"] == a["i"] + 1 and c["text"].lstrip()[:1].islower():
                 a["text"] += ","; a["pause"] = 40
             if re.search(r"\w", a["text"]): J.append({**a, "ch": b["ch"], "no": len(J)})
-    json.dump({"lang": job["lang"], "parts": J}, open("/tmp/is.json", "w"))
+    json.dump({"lang": job["lang"], "voice": job.get("voice"), "parts": J}, open("/tmp/is.json", "w"))
     bolum = {b["ch"]: b for b in job["chapters"]}
     kart = len(subprocess.run("nvidia-smi -L", shell=True, capture_output=True, text=True).stdout.strip().splitlines())
     if not kart and not os.environ.get("STUDYO_TEST"): sys.exit("❌ Kaggle ekran kartı vermedi.")
@@ -186,7 +236,7 @@ def ana(is_yolu):
                 if "sn" in R[p["no"]]: grup.append(p); boy += os.path.getsize(f"{klasor}/{p['no']:06d}.mp3")
             if not grup: continue
             b = bolum[grup[0]["ch"]]; ad = f"p{len(index['files']) + 1:04d}.bin"; sn = sum(R[p["no"]]["sn"] for p in grup)
-            man = {"format": "storyteller-audio", "v": 1, "book": job["book"], "title": job["title"], "lang": job["lang"], "ch": b["ch"], "chapter": b["chapter"], "print": b["print"], "seconds": sn,
+            man = {"format": "storyteller-audio", "v": 1, "book": job["book"], "title": job["title"], "lang": job["lang"], "ch": b["ch"], "chapter": b["chapter"], "print": b["print"], "seconds": sn, "voice": (job.get("voice") or {}).get("id", "default"),
                 "parts": [{"i": p["i"], "file": f"{p['i']:05d}.mp3", "err": round(R[p["no"]]["hata"], 3)} for p in grup]}
             with zipfile.ZipFile(f"{depo}/{ad}", "w", zipfile.ZIP_STORED) as z:
                 z.writestr("manifest.json", json.dumps(man, ensure_ascii=False))

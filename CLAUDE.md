@@ -43,7 +43,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.10.0`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.11.0`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -75,6 +75,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - v1.9.1: covers shown as data URLs (`coverSrc`), never as `blob:` addresses, which iOS drops in the background; cover can be read from the book file
 - v1.10: library order by hold-and-drag ("My order"), group by language; sort choice is remembered
 - v1.10: studio audio is downloaded without redirects (`kaggle/links.py` writes signed links to a private notebook; Safari blocks Kaggle's redirect when an Authorization header is sent)
+- v1.11: narrator choice for the studio voice (`js/narrators.js`, synthetic reference clips in `voices/`, made with Kokoro, Apache-2.0); the job cuts the hiss the model sometimes adds after a sentence (`kuyruk` in `kaggle/studio.py`)
 
 ## Open items / to verify on a real iPhone
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).

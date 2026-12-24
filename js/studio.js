@@ -36,10 +36,10 @@ export function bookChunks(chapter, lang) {
   const chunks = studioChunks(buildModel(chapter, lang || 'en'));
   return { chunks, print: fingerprint(chunks) };
 }
-/** Bölümde sesi hazır parçaların numaraları */
+/** Bölümde sesi hazır parçalar: parça numarası → seslendirici */
 export async function studioHave(id, ch, print) {
   const m = await db.get('kv', metaKey(id, ch)).catch(() => null);
-  return new Set(m && m.print === print ? m.have : []);
+  return new Map(m && m.print === print ? m.have.map((i) => [i, m.voices?.[i] || 'default']) : []);
 }
 
 /** Kaggle'dan gelen .zip dosyasını kaydeder. chaptersOf(bookId) → { book, chapters } (temizlenmiş metin) */
@@ -63,7 +63,10 @@ export async function importStudio(file, chaptersOf, onStatus = () => {}) {
     if (++n % 10 === 0) onStatus(`Adding audio ${n}/${m.parts.length}`);
   }
   if (!n) throw new Error('The file contains no audio.');
-  await db.put('kv', { print: m.print, have: [...have] }, metaKey(m.book, m.ch)); // en son: yarım kalan aktarım görünmez
+  // Parçanın hangi sesle okunduğu (varsayılan ses yazılmaz)
+  const voices = old?.print === m.print ? { ...old.voices } : {};
+  if (m.voice) for (const p of m.parts) { if (m.voice === 'default') delete voices[p.i]; else voices[p.i] = m.voice; }
+  await db.put('kv', { print: m.print, have: [...have], voices }, metaKey(m.book, m.ch)); // en son: yarım kalan aktarım görünmez
   return { ch: m.ch, parts: n };
 }
 

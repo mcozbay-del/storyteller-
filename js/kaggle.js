@@ -6,6 +6,7 @@
 import { saveMeta } from './db.js';
 import { bookChunks, importStudio, studioHave } from './studio.js';
 import { estimateSeconds } from './text.js';
+import { narrator } from './narrators.js';
 
 const API = 'https://api.kaggle.com/v1/';
 const NB_LANGS = new Set('ar da de el en es fi fr he hi it ja ko ms nl no pl pt ru sv sw tr zh'.split(' '));
@@ -40,16 +41,20 @@ export async function gpuLeft(cfg) {
   return Math.max(0, secs(q?.totalTimeAllowed) - secs(q?.timeUsed) - secs(q?.timeReserved));
 }
 
-/** Henüz sesi olmayan parçalar. scope: 'book' | 'rest' (bu bölümden sona) | 'chapter' */
-export async function planJob(book, chapters, scope, ch) {
+/**
+ * Henüz sesi olmayan parçalar. scope: 'book' | 'rest' (bu bölümden sona) | 'chapter'
+ * remake: başka seslendiriciyle okunmuş parçalar da yeniden yapılır; other: böyle parça sayısı
+ */
+export async function planJob(book, chapters, scope, ch, voice = 'default', remake = false) {
   const out = [];
-  let seconds = 0, skipped = 0;
+  let seconds = 0, skipped = 0, other = 0;
   for (let c = scope === 'book' ? 0 : ch; c < (scope === 'chapter' ? ch + 1 : chapters.length); c++) {
     const { chunks, print } = bookChunks(chapters[c], book.lang);
     const have = await studioHave(book.id, c, print);
     const parts = [];
     chunks.forEach((x, i) => {
-      if (x.scene || !x.text.trim() || have.has(i)) return;
+      if (x.scene || !x.text.trim()) return;
+      if (have.has(i)) { if (have.get(i) === voice) return; other++; if (!remake) return; }
       const s = estimateSeconds(x.text);
       if (seconds + s > MAX_AUDIO) { skipped += s; return; }
       seconds += s;
@@ -57,16 +62,21 @@ export async function planJob(book, chapters, scope, ch) {
     });
     if (parts.length) out.push({ ch: c, chapter: chapters[c].title, print, parts });
   }
-  return { chapters: out, seconds, skipped, parts: out.reduce((n, c) => n + c.parts.length, 0) };
+  return { chapters: out, seconds, skipped, other, voice, parts: out.reduce((n, c) => n + c.parts.length, 0) };
 }
 
-async function pack(text) {
-  const bytes = new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+function b64(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
   return btoa(s);
 }
+const pack = async (text) => b64(new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()));
 
+async function loadBytes(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error('Could not load the voice.');
+  return b64(new Uint8Array(await r.arrayBuffer()));
+}
 const loadText = (path) => fetch(path).then((r) => { if (!r.ok) throw new Error('Could not load the Kaggle program.'); return r.text(); });
 const writeFile = async (path, text) => `open("${path}","wb").write(gzip.decompress(base64.b64decode("${await pack(text)}")))`;
 
@@ -87,13 +97,19 @@ export async function startJob(book, plan, cfg) {
   const slug = 'storyteller-' + id, data = 'storyteller-voice-' + id;
   const run = Date.now().toString(36);
   const job = { run, dataset: `${cfg.user}/${data}`, links: linksSlug({ slug }), book: book.id, title: book.title, lang: book.lang || 'en', maxSec: 39600, chapters: plan.chapters };
+  const who = narrator(plan.voice), extra = [];
+  if (who.ref) {
+    job.voice = { id: who.id, file: '/tmp/voice.mp3', ex: who.ex, cfg: who.cfg };
+    extra.push(`open("/tmp/voice.mp3","wb").write(base64.b64decode("${await loadBytes(who.ref)}"))`);
+  }
   await runNotebook(cfg, slug, [
     await writeFile('/tmp/job.json', JSON.stringify(job)),
     await writeFile('/tmp/studio.py', await loadText('kaggle/studio.py')),
     await writeFile('/tmp/links.py', await loadText('kaggle/links.py')),
+    ...extra,
     'subprocess.run([sys.executable, "-W", "ignore", "/tmp/studio.py", "/tmp/job.json"], check=True)',
   ], { enableGpu: true, machineShape: 'NvidiaTeslaT4', sessionTimeoutSeconds: 42000 });
-  const kg = { run, slug, data, user: cfg.user, auto: true, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
+  const kg = { run, slug, data, user: cfg.user, auto: true, clean: true, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
   book.kg = kg;
   await saveMeta(book.id, { kg });
   return kg;
@@ -118,6 +134,23 @@ async function waitingFiles(cfg, kg, links) {
   } catch (e) { if (e.status === 403 || e.status === 404) return []; throw e; } // depo henüz yok
 }
 
+/* v1.11: eski işlerin cümle sonu hışırtıları Kaggle'da temizlendi; düzeltilmiş paketler bir kez indirilir (ses yeniden üretilmez). */
+export const needsTidy = (kg) => kg?.state === 'done' && !kg.clean && !tidyTried.has(kg.run) && Date.now() - kg.doneAt < 6 * 86400e3;
+const tidyTried = new Set(); // uygulama açılışı başına bir deneme
+async function tidy(book, cfg, chaptersOf) {
+  const kg = book.kg;
+  tidyTried.add(kg.run); // hata olsa da her dakika yeniden deneme
+  const l = await readLinks(cfg, kg), files = (l?.index.fixed || []).filter((n) => !kg.got.includes(n));
+  for (const name of files) {
+    const r = await fetch(l.links[name]);
+    if (!r.ok) return false;
+    await importStudio(await r.blob(), chaptersOf);
+    kg.got = [...kg.got, name];
+  }
+  if (l?.index.fixed) { kg.clean = true; await saveMeta(book.id, { kg }); }
+  return files.length > 0;
+}
+
 const lastStatus = new Map();
 /**
  * Süren işi denetler, hazır paketleri indirip kitaba ekler. Değişiklik olduysa true.
@@ -125,7 +158,9 @@ const lastStatus = new Map();
  */
 export async function checkJob(book, cfg, chaptersOf, onStep = () => {}) {
   const kg = book.kg;
-  if (!kg || kg.state !== 'running' || !cfg?.key) return false;
+  if (!kg || !cfg?.key) return false;
+  if (kg.state === 'done' && needsTidy(kg)) return tidy(book, cfg, chaptersOf);
+  if (kg.state !== 'running') return false;
   const save = async (patch) => { Object.assign(kg, patch); await saveMeta(book.id, { kg }); };
   const found = await readLinks(cfg, kg), idx = found?.index;
   let changed = false, stale = false;
