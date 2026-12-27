@@ -37,7 +37,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 | `js/discover.js` | Free book finder (`#/discover`): Project Gutenberg items on archive.org |
 | `js/vikikaynak.js` | Turkish source for the finder: tr.wikisource.org API; whole collections/chapters in one `action=parse` call (low rate limit, honour `Retry-After`) |
 | `js/studio.js` | Studio voice storage: chunk grid, fingerprint, import of audio packages into `kv` (`sa:`, `studio:`). Changing `GRID` or chunking breaks existing audio |
-| `js/kaggle.js` | Starts a private Kaggle notebook running `kaggle/studio.py` (Chatterbox + Whisper check, two T4s), polls it and downloads the audio. The notebook saves audio to a private Kaggle dataset, because notebook output has no CORS and dataset downloads do. Status calls are limited to a few per minute (429); dataset downloads are not |
+| `js/kaggle.js` | Starts a private Kaggle notebook running `kaggle/studio.py` (Chatterbox or yazgı-tts-1 + Whisper check, two T4s), polls it and downloads the audio. The notebook saves audio to a private Kaggle dataset, because notebook output has no CORS and dataset downloads do. Status calls are limited to a few per minute (429); dataset downloads are not |
 | `sw.js` | Service worker: network-first app shell, cache-first jsDelivr |
 
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
@@ -82,7 +82,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).
 - Tapping the lock-screen player opens another home-screen web app (Nieuws B1). Reported by other developers as an iOS bug (Apple FB25262874); no known fix from web code.
 - v1.4 voice test fix is not yet confirmed on a real iPhone.
-- v1.12: “Whole book” studio jobs continue by themselves: when a round ends, the app (while open) starts the next one with only the missing parts, waits when the weekly GPU time is used up (`continueJob`, `kg.next`), chapter list of ready/missing audio, realistic times (narrators with a reference voice run at ~0.52x real time, the default voice ~0.9x)
+- v1.12: “Whole book” studio jobs continue by themselves: when a round ends, the app (while open) starts the next one with only the missing parts, waits when the weekly GPU time is used up (`continueJob`, `kg.next`), chapter list of ready/missing audio, realistic times (narrators with a reference voice run at ~0.52x real time, the default voice ~0.9x). Clear Turkish narrators (Kerem, Selim, Nermin, Derya) use `yazgı-tts-1` (Apache-2.0, pinned revision, Turkish only) on Kaggle: ~6-8x real time, 2 of 150 word endings damaged against 11 with Chatterbox/Lewis. A job can wait an hour in the Kaggle GPU queue (`kg.queued`)
 - Piper library (vits-web) builds a new model session per sentence and needs OPFS `createWritable`; possible memory/re-download problem on iPhone.
 - Azure works for him now (confirmed Dec 2026).
 - PDF chapter detection quality on real books.

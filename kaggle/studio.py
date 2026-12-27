@@ -296,7 +296,7 @@ def ana(is_yolu):
             print("Süre sınırı: kalan parçalar sonraki işe bırakıldı.", flush=True)
             for p in P: p.kill()
             break
-        if sum(R[n].get("sn", 0) for n in R if n not in bitti) >= hedef: paketle(False); hedef = 20 * 60
+        if sum(R[n].get("sn", 0) for n in R if n not in bitti) >= hedef: paketle(False); hedef = (90 if (job.get("voice") or {}).get("engine") == "yazgi" else 20) * 60  # hızlı modelde sık yükleme işi yavaşlatır
         time.sleep(3)
     for n, r in R.items():
         if "atlandi" in r: print(f"Parça {n} atlandı: {r['atlandi']}")

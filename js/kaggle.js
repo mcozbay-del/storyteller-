@@ -11,8 +11,8 @@ import { narrator } from './narrators.js';
 const API = 'https://api.kaggle.com/v1/';
 const NB_LANGS = new Set('ar da de el en es fi fr he hi it ja ko ms nl no pl pt ru sv sw tr zh'.split(' '));
 export const kaggleSpeaks = (lang) => NB_LANGS.has(lang);
-/** Kaggle'da 1 saniyede üretilen ses (iki T4). Ölçülen: varsayılan ses ~0,9, diğer seslendiriciler ~0,52 */
-const rate = (voice) => (narrator(voice).engine === 'yazgi' ? 4 : !voice || voice === 'default' ? 0.9 : 0.52);
+/** Kaggle'da 1 saniyede üretilen ses (iki T4). Ölçülen: varsayılan ses ~0,9, örnek kayıtlı seslendiriciler ~0,52, Türkçe model ~6-8 */
+const rate = (voice) => (narrator(voice).engine === 'yazgi' ? 6 : !voice || voice === 'default' ? 0.9 : 0.52);
 export const waitSeconds = (audio, voice) => audio / rate(voice) + 420;
 /** Verilen ekran kartı süresine (en çok bir oturum) sığan ses */
 const fits = (voice, gpu = Infinity) => Math.min(36000, gpu - 900) * rate(voice);
