@@ -43,7 +43,7 @@ the chosen book aloud with an expressive narrator, through a media player he can
 Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper). API keys are stored only in the browser and sent directly to each service.
 
 ## Rules when changing code
-- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.11.1`).
+- **Bump `VERSION` in `sw.js` on every release** so iPhones pick up the update (currently `v1.12`).
 - **iOS quirks that must keep working:**
   - The audio element is "unlocked" with a silent WAV inside the tap.
   - `speechSynthesis` must start inside the tap: call `primeSpeech()` before any `await`.
@@ -82,6 +82,7 @@ Runtime CDN libraries: `pdfjs-dist@4.10.38`, `@diffusionstudio/vits-web` (Piper)
 - Does iOS fire `devicechange` when the **car Bluetooth** disconnects? If not, look for another signal (e.g. a `pause` from Media Session or route change).
 - Tapping the lock-screen player opens another home-screen web app (Nieuws B1). Reported by other developers as an iOS bug (Apple FB25262874); no known fix from web code.
 - v1.4 voice test fix is not yet confirmed on a real iPhone.
+- v1.12: “Whole book” studio jobs continue by themselves: when a round ends, the app (while open) starts the next one with only the missing parts, waits when the weekly GPU time is used up (`continueJob`, `kg.next`), chapter list of ready/missing audio, realistic times (narrators with a reference voice run at ~0.52x real time, the default voice ~0.9x)
 - Piper library (vits-web) builds a new model session per sentence and needs OPFS `createWritable`; possible memory/re-download problem on iPhone.
 - Azure works for him now (confirmed Dec 2026).
 - PDF chapter detection quality on real books.

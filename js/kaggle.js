@@ -11,9 +11,11 @@ import { narrator } from './narrators.js';
 const API = 'https://api.kaggle.com/v1/';
 const NB_LANGS = new Set('ar da de el en es fi fr he hi it ja ko ms nl no pl pt ru sv sw tr zh'.split(' '));
 export const kaggleSpeaks = (lang) => NB_LANGS.has(lang);
-/** Kaggle'da 1 saniyede üretilen ses (iki T4, ölçülen ~0,9) ve başlangıç hazırlığı */
-export const waitSeconds = (audio) => audio / 0.9 + 420;
-export const MAX_AUDIO = 9 * 3600; // bir oturuma sığan ses (Kaggle oturumu en çok 12 saat)
+/** Kaggle'da 1 saniyede üretilen ses (iki T4). Ölçülen: varsayılan ses ~0,9, diğer seslendiriciler ~0,52 */
+const rate = (voice) => (!voice || voice === 'default' ? 0.9 : 0.52);
+export const waitSeconds = (audio, voice) => audio / rate(voice) + 420;
+/** Verilen ekran kartı süresine (en çok bir oturum) sığan ses */
+const fits = (voice, gpu = Infinity) => Math.min(36000, gpu - 900) * rate(voice);
 
 class KaggleError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
 
@@ -45,7 +47,8 @@ export async function gpuLeft(cfg) {
  * Henüz sesi olmayan parçalar. scope: 'book' | 'rest' (bu bölümden sona) | 'chapter'
  * remake: başka seslendiriciyle okunmuş parçalar da yeniden yapılır; other: böyle parça sayısı
  */
-export async function planJob(book, chapters, scope, ch, voice = 'default', remake = false) {
+export async function planJob(book, chapters, scope, ch, voice = 'default', remake = false, gpu = Infinity) {
+  const max = fits(voice, gpu);
   const out = [];
   let seconds = 0, skipped = 0, other = 0;
   for (let c = scope === 'book' ? 0 : ch; c < (scope === 'chapter' ? ch + 1 : chapters.length); c++) {
@@ -53,10 +56,10 @@ export async function planJob(book, chapters, scope, ch, voice = 'default', rema
     const have = await studioHave(book.id, c, print);
     const parts = [];
     chunks.forEach((x, i) => {
-      if (x.scene || !x.text.trim()) return;
+      if (x.scene || !/[\p{L}\p{N}]/u.test(x.text)) return; // okunacak bir şey yok
       if (have.has(i)) { if (have.get(i) === voice) return; other++; if (!remake) return; }
       const s = estimateSeconds(x.text);
-      if (seconds + s > MAX_AUDIO) { skipped += s; return; }
+      if (seconds + s > max) { skipped += s; return; }
       seconds += s;
       parts.push({ i, text: x.text, pause: x.pauseAfter || 0 });
     });
@@ -90,7 +93,8 @@ async function runNotebook(cfg, slug, lines, opts) {
   if (r.error) throw new Error('Kaggle: ' + r.error);
 }
 
-export async function startJob(book, plan, cfg) {
+/** next: { scope, ch, remake } verilirse iş bitince kalan parçalar için yeni tur kendiliğinden başlar (continueJob) */
+export async function startJob(book, plan, cfg, next = null) {
   if (!cfg?.key || !cfg.user) throw new Error('Connect your Kaggle account first.');
   // Kaggle'da notebook ile dataset aynı adı taşıyamaz
   const id = book.id.replace(/[^a-z0-9]/gi, '').slice(0, 10).toLowerCase();
@@ -109,10 +113,26 @@ export async function startJob(book, plan, cfg) {
     ...extra,
     'subprocess.run([sys.executable, "-W", "ignore", "/tmp/studio.py", "/tmp/job.json"], check=True)',
   ], { enableGpu: true, machineShape: 'NvidiaTeslaT4', sessionTimeoutSeconds: 42000 });
-  const kg = { run, slug, data, user: cfg.user, auto: true, clean: true, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [] };
+  const kg = { run, slug, data, user: cfg.user, auto: true, clean: true, state: 'running', at: Date.now(), total: plan.parts, ready: 0, audio: plan.seconds, got: [], voice: plan.voice, next };
   book.kg = kg;
   await saveMeta(book.id, { kg });
   return kg;
+}
+
+/** Biten turdan sonra kalanı başlatır. Dönüş: 'started' | 'waiting' (haftalık süre bitti) | 'complete' | 'stopped' | null */
+export async function continueJob(book, chapters, cfg, now = false) {
+  const kg = book.kg;
+  if (!kg?.next || kg.state === 'running' || (!now && Date.now() < (kg.retryAt || 0))) return null;
+  const save = async (patch) => { Object.assign(kg, patch); await saveMeta(book.id, { kg }); };
+  if (!kg.ready) { await save({ next: null, wait: false }); return 'stopped'; } // hiç ses üretmeyen tur yinelenmez
+  await save({ retryAt: Date.now() + 5 * 60e3 }); // hata olursa 5 dk sonra yeniden
+  const { scope, ch, remake } = kg.next;
+  const plan = (gpu) => planJob(book, chapters, scope, ch, kg.voice, remake, gpu);
+  if (!(await plan()).parts) { await save({ next: null, wait: false }); return 'complete'; }
+  const left = await gpuLeft(cfg);
+  if (left < 3600) { const first = !kg.wait; await save({ wait: true, retryAt: Date.now() + 30 * 60e3 }); return first || now ? 'waiting' : null; }
+  await startJob(book, await plan(left), cfg, kg.next);
+  return 'started';
 }
 
 const linksSlug = (kg) => kg.slug.replace(/^storyteller-/, 'storyteller-links-');
@@ -193,7 +213,7 @@ export async function checkJob(book, cfg, chaptersOf, onStep = () => {}) {
   if (Date.now() - (lastStatus.get(book.id) || 0) > 180000) {
     lastStatus.set(book.id, Date.now());
     const s = await (await call(cfg, 'kernels.KernelsApiService/GetKernelSessionStatus', { userName: kg.user, kernelSlug: kg.slug })).json();
-    if (/ERROR|CANCEL/.test(s.status || '')) { await save({ state: 'error', error: s.failureMessage || (/CANCEL/.test(s.status) ? 'The job was stopped on Kaggle.' : 'The job failed on Kaggle.') }); return true; }
+    if (/ERROR|CANCEL/.test(s.status || '')) { await save({ state: 'error', ...(/CANCEL/.test(s.status) ? { next: null } : {}), error: s.failureMessage || (/CANCEL/.test(s.status) ? 'The job was stopped on Kaggle.' : 'The job failed on Kaggle.') }); return true; }
     if (/COMPLETE/.test(s.status || '')) {
       // Bitti ama depo henüz görünmüyor olabilir; 15 dk bekle
       if (!kg.endSeen) await save({ endSeen: Date.now() });

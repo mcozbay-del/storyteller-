@@ -2,7 +2,7 @@
 // Ses parçaları kv deposunda bayt olarak durur: `sa:KITAP|BOLUM|PARCA`, özet kayıt: `studio:KITAP|BOLUM`.
 import { db } from './db.js';
 import { openZip } from './zip.js';
-import { buildModel, makeChunks } from './text.js';
+import { buildModel, estimateSeconds, makeChunks } from './text.js';
 
 // Dikkat: bu değerler değişirse eski ses dosyalarının parça numaraları tutmaz
 const GRID = { maxChars: 250, crossParagraph: false, splitDialogue: false };
@@ -40,6 +40,23 @@ export function bookChunks(chapter, lang) {
 export async function studioHave(id, ch, print) {
   const m = await db.get('kv', metaKey(id, ch)).catch(() => null);
   return new Map(m && m.print === print ? m.have.map((i) => [i, m.voices?.[i] || 'default']) : []);
+}
+
+/** Bölüm bölüm durum: { ch, title, total, have, seconds (toplam süre), ready (hazır süre) } */
+export async function studioProgress(book, chapters) {
+  const out = [];
+  for (let c = 0; c < chapters.length; c++) {
+    const { chunks, print } = bookChunks(chapters[c], book.lang);
+    const got = await studioHave(book.id, c, print), r = { ch: c, title: chapters[c].title, total: 0, have: 0, seconds: 0, ready: 0 };
+    chunks.forEach((x, i) => {
+      if (x.scene || !/[\p{L}\p{N}]/u.test(x.text)) return;
+      const s = estimateSeconds(x.text);
+      r.total++; r.seconds += s;
+      if (got.has(i)) { r.have++; r.ready += s; }
+    });
+    if (r.total) out.push(r);
+  }
+  return out;
 }
 
 /** Kaggle'dan gelen .zip dosyasını kaydeder. chaptersOf(bookId) → { book, chapters } (temizlenmiş metin) */
