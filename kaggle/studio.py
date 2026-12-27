@@ -130,23 +130,29 @@ DOGAL, HEDEF = 18.0, 15.0  # saniyede harf (boşluk dahil): modelin kendi hızı
 
 def isci(job, no, adet, klasor):
     import torch, soundfile as sf, librosa
-    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
     logging.disable(logging.WARNING)
     dev = "cuda" if torch.cuda.is_available() else "cpu"; dt = torch.float16 if dev == "cuda" else torch.float32
     # İki kart aynı anda kurulursa ortak dosyalarda çakışıp biri çöküyor: sırayla yükle
     import fcntl
     kilit = open("/tmp/yukleme.kilit", "w"); fcntl.flock(kilit, fcntl.LOCK_EX)
-    model = ChatterboxMultilingualTTS.from_pretrained(device=dev); sr = model.sr; dil = job["lang"]
+    ses_ornegi = job.get("voice") or {}  # {file, ex, cfg}: örnek kayıtlı seslendirici · {engine: "yazgi", name}: Türkçe model
+    yazgi = ses_ornegi.get("engine") == "yazgi"; dil = job["lang"]
+    if yazgi:
+        from huggingface_hub import snapshot_download
+        from yazgi_tts import YazgiTTS, RATE
+        model = YazgiTTS(snapshot_download(YAZGI, revision=YAZGI_SURUM, allow_patterns=YAZGI_DOSYA), device=dev); sr = RATE
+    else:
+        from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+        model = ChatterboxMultilingualTTS.from_pretrained(device=dev); sr = model.sr
     ad = os.environ.get("KONTROL_MODELI", "openai/whisper-large-v3-turbo")
     kulak_p = WhisperProcessor.from_pretrained(ad); kulak = WhisperForConditionalGeneration.from_pretrained(ad, dtype=dt).to(dev).eval()
     def oku(L):
         x = kulak_p([librosa.resample(w, orig_sr=sr, target_sr=16000) for w in L], sampling_rate=16000, return_tensors="pt").input_features.to(dev, dt)
         with torch.inference_mode(): y = kulak.generate(x, language=dil, task="transcribe", max_new_tokens=400)
         return [duz(t, dil) for t in kulak_p.batch_decode(y, skip_special_tokens=True)]
-    ses_ornegi = job.get("voice")  # {file, ex, cfg}: başka bir seslendirici
     ex, cfg = 0.5, 0.5
-    if ses_ornegi:
+    if ses_ornegi and not yazgi:
         ex, cfg = ses_ornegi["ex"], ses_ornegi["cfg"]; model.prepare_conditionals(ses_ornegi["file"], exaggeration=ex)
     def uret(t):
         """En çok 4 kez dener; doğru okunan ve hızı makul olanı seçer."""
@@ -162,13 +168,23 @@ def isci(job, no, adet, klasor):
         if hiz > HEDEF * 1.04: w = tempo(w, sr, max(0.78, HEDEF / hiz))
         w = w * min(4.0, 0.1 / max(1e-4, float(np.sqrt((w ** 2).mean())))); w = w * min(1.0, 0.95 / max(1e-4, abs(w).max()))
         return w, hata, d + 1
+    def uret_tr(t):
+        """Türkçe model: kelimeleri tam söyler, sayıları kendi okur. Yanlış duyulursa en çok 3 kez dener."""
+        en_iyi = None; ref = duz(t, dil)
+        for d in range(3):
+            w = model.say(t, voice=ses_ornegi["name"], seed=d + 1); hata = fark_orani(ref, oku([w])[0])
+            if en_iyi is None or hata < en_iyi[1]: en_iyi = (w, hata)
+            if hata <= 0.04: break
+        w, hata = en_iyi
+        w = w * min(4.0, 0.1 / max(1e-4, float(np.sqrt((w ** 2).mean())))); w = w * min(1.0, 0.95 / max(1e-4, abs(w).max()))
+        return w, hata, d + 1
     kilit.close()
     print(f"kart {no + 1} hazır", flush=True)
     for p in job["parts"][no::adet]:
         yol0 = f"{klasor}/{p['no']:06d}"
         if os.path.exists(yol0 + ".json"): continue  # yeniden başlatıldıysa kaldığı yerden
         try:
-            r = [uret(x) for x in bol(sayilar(p["text"], dil))]
+            r = [uret_tr(p["text"])] if yazgi else [uret(x) for x in bol(sayilar(p["text"], dil))]
             es = np.zeros(int(sr * 0.15), "float32"); dizi = []
             for k, x in enumerate(r): dizi += ([es] if k else []) + [x[0]]
             ses = np.concatenate(dizi + [np.zeros(int(sr * p["pause"] / 1000), "float32")]).astype("float32")
@@ -185,6 +201,9 @@ KUR = """
 uv venv -q --clear --python 3.11 /tmp/tts
 uv pip install -q --python /tmp/tts/bin/python "chatterbox-tts==0.1.7" "setuptools<81" num2words
 """
+# yazgı-tts-1 (Apache-2.0): yalnızca Türkçe; sürüm sabit
+YAZGI, YAZGI_SURUM, YAZGI_DOSYA = "erkamk/yazgi-tts-1", "744c2a5101cc53c482fcc9a6202287b359d55017", ["config.json", "model.pt", "codec.pt", "voices/*"]
+KUR_YAZGI = f"uv pip install -q --python /tmp/tts/bin/python 'yazgi-tts[hub] @ https://huggingface.co/{YAZGI}/resolve/{YAZGI_SURUM}/dist/yazgi_tts-0.1.0-py3-none-any.whl'"
 def yukle(depo, ref):
     if os.environ.get("STUDYO_TEST"): print("depo:", sorted(os.listdir(depo)), flush=True); return
     for d in range(4):
@@ -224,8 +243,11 @@ def ana(is_yolu):
     if not os.environ.get("STUDYO_TEST"):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "uv"], check=True)
         subprocess.run(KUR, shell=True, check=True, executable="/bin/bash")
+        yazgi = (job.get("voice") or {}).get("engine") == "yazgi"
+        if yazgi: subprocess.run(KUR_YAZGI, shell=True, check=True, executable="/bin/bash")
+        model_indir = f"s({YAZGI!r}, revision={YAZGI_SURUM!r}, allow_patterns={YAZGI_DOSYA!r})" if yazgi else "s('ResembleAI/chatterbox', allow_patterns=['ve.pt','t3_mtl23ls_v2.safetensors','s3gen.pt','grapheme_mtl_merged_expanded_v1.json','conds.pt','Cangjie5_TC.json'])"
         # Modelleri bir kez indir (iki işçi aynı anda indirmesin)
-        subprocess.run([PY, "-W", "ignore", "-c", "from huggingface_hub import snapshot_download as s; s('ResembleAI/chatterbox', allow_patterns=['ve.pt','t3_mtl23ls_v2.safetensors','s3gen.pt','grapheme_mtl_merged_expanded_v1.json','conds.pt','Cangjie5_TC.json']); s('openai/whisper-large-v3-turbo', allow_patterns=['*.json','*.txt','model.safetensors'])"], check=True, stderr=subprocess.DEVNULL)
+        subprocess.run([PY, "-W", "ignore", "-c", f"from huggingface_hub import snapshot_download as s; {model_indir}; s('openai/whisper-large-v3-turbo', allow_patterns=['*.json','*.txt','model.safetensors'])"], check=True, stderr=subprocess.DEVNULL)
     json.dump(index0, open(depo + "/index.json", "w")); yukle(depo, job["dataset"])  # depo sorunu varsa hemen ortaya çıksın
     t1 = time.time(); log = [open(f"/tmp/isci{k}.log", "w") for k in range(kart)]
     baslat = lambda k: subprocess.Popen([PY, "-W", "ignore", __file__, "--isci", str(k), str(kart), klasor], env={**os.environ, "CUDA_VISIBLE_DEVICES": str(k)}, stdout=log[k], stderr=subprocess.STDOUT)

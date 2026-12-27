@@ -12,7 +12,7 @@ const API = 'https://api.kaggle.com/v1/';
 const NB_LANGS = new Set('ar da de el en es fi fr he hi it ja ko ms nl no pl pt ru sv sw tr zh'.split(' '));
 export const kaggleSpeaks = (lang) => NB_LANGS.has(lang);
 /** Kaggle'da 1 saniyede üretilen ses (iki T4). Ölçülen: varsayılan ses ~0,9, diğer seslendiriciler ~0,52 */
-const rate = (voice) => (!voice || voice === 'default' ? 0.9 : 0.52);
+const rate = (voice) => (narrator(voice).engine === 'yazgi' ? 4 : !voice || voice === 'default' ? 0.9 : 0.52);
 export const waitSeconds = (audio, voice) => audio / rate(voice) + 420;
 /** Verilen ekran kartı süresine (en çok bir oturum) sığan ses */
 const fits = (voice, gpu = Infinity) => Math.min(36000, gpu - 900) * rate(voice);
@@ -102,6 +102,7 @@ export async function startJob(book, plan, cfg, next = null) {
   const run = Date.now().toString(36);
   const job = { run, dataset: `${cfg.user}/${data}`, links: linksSlug({ slug }), book: book.id, title: book.title, lang: book.lang || 'en', maxSec: 39600, chapters: plan.chapters };
   const who = narrator(plan.voice), extra = [];
+  if (who.engine) job.voice = { id: who.id, engine: who.engine, name: who.voice };
   if (who.ref) {
     job.voice = { id: who.id, file: '/tmp/voice.mp3', ex: who.ex, cfg: who.cfg };
     extra.push(`open("/tmp/voice.mp3","wb").write(base64.b64decode("${await loadBytes(who.ref)}"))`);

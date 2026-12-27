@@ -6,7 +6,7 @@ import { initExtras } from './extras.js';
 import { initDiscover } from './discover.js';
 import { deleteStudio, studioProgress } from './studio.js';
 import { kaggleSpeaks, waitSeconds, findUser, gpuLeft, planJob, startJob, checkJob, continueJob, jobUrl, needsTidy } from './kaggle.js';
-import { NARRATORS, narrator } from './narrators.js';
+import { narrator, narratorsFor } from './narrators.js';
 import { cleanBook } from './clean.js';
 import { fmtDuration } from './stats.js';
 import { LANGS } from './text.js';
@@ -430,8 +430,9 @@ async function makeStudioSheet() {
     h('option', { value: 'book' }, 'Whole book'));
   // Seslendirici: her kitap için hatırlanır, örneği dinlenebilir
   const demo = new Audio();
+  const choices = narratorsFor(b.lang || 'en'), chosen = choices.some((n) => n.id === b.narrator) ? b.narrator : choices[0].id; // Türkçede ilk: net Türkçe ses
   const who = h('select', { onchange: () => { b.narrator = who.value; saveMeta(b.id, { narrator: who.value }).catch(() => {}); demo.pause(); play.textContent = '▶︎ Listen'; note.textContent = narrator(who.value).note; refresh(); } },
-    NARRATORS.map((n) => h('option', { value: n.id, selected: n.id === (b.narrator || 'default') }, n.name)));
+    choices.map((n) => h('option', { value: n.id, selected: n.id === chosen }, n.name)));
   const note = h('small', { class: 'muted' }, narrator(who.value).note);
   const play = h('button', { class: 'pill', type: 'button', onclick: () => {
     if (!demo.paused) { demo.pause(); play.textContent = '▶︎ Listen'; return; }
