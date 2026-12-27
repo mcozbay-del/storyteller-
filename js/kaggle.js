@@ -214,6 +214,9 @@ export async function checkJob(book, cfg, chaptersOf, onStep = () => {}) {
   if (Date.now() - (lastStatus.get(book.id) || 0) > 180000) {
     lastStatus.set(book.id, Date.now());
     const s = await (await call(cfg, 'kernels.KernelsApiService/GetKernelSessionStatus', { userName: kg.user, kernelSlug: kg.slug })).json();
+    // Boş durum = Kaggle'ın ekran kartı sırasında. Kalan süre, iş gerçekten başlayınca sayılır (kg.at dosya tarihleri için kalır)
+    const queued = !s.status || /QUEUED/.test(s.status);
+    if (queued !== !!kg.queued) { await save({ queued, ...(queued ? {} : { startAt: Date.now() }) }); changed = true; }
     if (/ERROR|CANCEL/.test(s.status || '')) { await save({ state: 'error', ...(/CANCEL/.test(s.status) ? { next: null } : {}), error: s.failureMessage || (/CANCEL/.test(s.status) ? 'The job was stopped on Kaggle.' : 'The job failed on Kaggle.') }); return true; }
     if (/COMPLETE/.test(s.status || '')) {
       // Bitti ama depo henüz görünmüyor olabilir; 15 dk bekle

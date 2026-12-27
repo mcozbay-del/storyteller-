@@ -348,8 +348,8 @@ async function voiceSheet() {
     await player.applySettings(state.settings); renderReader(); updatePlayerUi(); highlight(true); closeSheet();
     toast(on ? '🎙 Studio voice selected' : `🔊 ${engine} selected`);
   };
-  const waitLeft = running ? Math.max(0, waitSeconds(kg.audio, kg.voice) - (Date.now() - kg.at) / 1000) : 0;
-  const status = running ? (ready ? `${pctBook}% of the book is ready. ` : 'Not ready yet. ') + (waitLeft > 60 ? `About ${fmtDuration(waitLeft)} left in this round.` : 'This round is almost done.')
+  const waitLeft = running ? Math.max(0, waitSeconds(kg.audio, kg.voice) - (Date.now() - (kg.startAt || kg.at)) / 1000) : 0;
+  const status = running ? (ready ? `${pctBook}% of the book is ready. ` : 'Not ready yet. ') + (kg.queued ? 'Waiting in the Kaggle queue for a free GPU.' : waitLeft > 60 ? `About ${fmtDuration(waitLeft)} left in this round.` : 'This round is almost done.')
     : auto ? `${pctBook}% of the book is ready. ` + (kg.wait ? 'The free Kaggle time of this week is used up. It continues by itself next week.' : 'The next round starts by itself.')
     : kg?.state === 'error' ? '⚠︎ ' + kg.error
     : ready ? (pctBook === 100 ? 'The whole book is ready' : `${pctBook}% of the book is ready`) : 'Not made yet';
@@ -491,7 +491,7 @@ async function pollKaggle(manual = false) {
           continue;
         }
         msg = tidying ? `🎙 Studio voice of “${book.title}”: hiss between sentences removed.` : book.kg.state === 'done' ? `🎙 Studio voice of “${book.title}” is ready. Tap the voice button to choose it.`
-          : book.kg.state === 'error' ? `⚠︎ Studio voice of “${book.title}”: ${book.kg.error}` : `🎙 “${book.title}”: ${Math.floor(book.kg.ready / book.kg.total * 100)}% ready`;
+          : book.kg.state === 'error' ? `⚠︎ Studio voice of “${book.title}”: ${book.kg.error}` : book.kg.queued ? `🎙 “${book.title}” is waiting in the Kaggle queue for a free GPU. It starts by itself.` : !book.kg.ready ? `🎙 Kaggle is working on “${book.title}”.` : `🎙 “${book.title}”: ${Math.floor(book.kg.ready / book.kg.total * 100)}% of this round is ready`;
         if (state.current?.id === id) { await player.refreshStudio(); updatePlayerUi(); }
         if (!manual) toast(msg, 7000);
       } catch (e) { console.warn(e); if (manual || (e.status === undefined || e.status === 401)) msg = '⚠︎ ' + e.message; }
