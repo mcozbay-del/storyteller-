@@ -457,6 +457,13 @@ async function makeStudioSheet() {
   refresh();
 }
 
+/** Son beklenmedik ses kesilmeleri (varsa) */
+function gapNote() {
+  let l = [];
+  try { l = JSON.parse(localStorage.getItem('gaps') || '[]').filter((g) => Date.now() - g.at < 3 * 86400e3); } catch {}
+  return l.length ? h('p', { class: 'muted center' }, 'Playback gaps: ' + l.map((g) => `${new Date(g.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} (${g.sec} s, ${g.why})`).join(' · ')) : null;
+}
+
 /** Süren Kaggle işlerini denetler; uygulama açıkken dakikada bir çalışır. */
 let polling = false;
 async function pollKaggle(manual = false) {
@@ -1020,7 +1027,8 @@ async function renderSettings() {
       engId === 'piper' ? h('button', { class: 'sheet-btn', onclick: async () => {
         try { const t = await loadVits(); await t.flush(); toast('Downloaded Piper voices deleted'); } catch (e) { toast(e.message); }
       } }, 'Delete downloaded Piper voices') : null),
-    h('p', { class: 'muted center' }, 'Storyteller v1.12 · books and keys stay on this device'),
+    gapNote(),
+    h('p', { class: 'muted center' }, 'Storyteller v1.12.1 · books and keys stay on this device'),
   );
 
   // Ses listesini doldur

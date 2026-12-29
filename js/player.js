@@ -5,6 +5,9 @@ import { cleanBook } from './clean.js';
 import { loadStudio, studioBlob } from './studio.js';
 import { addListening } from './stats.js';
 import { buildModel, makeChunks, chunkIndexForSentence, estimateSeconds } from './text.js';
+import { joinMp3, readMp3 } from './reel.js';
+
+const REEL_SEC = 900; // tek parça çalınan ses (~8 MB)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -34,14 +37,15 @@ export class Player extends EventTarget {
     this.loadedIdx = -1;
     this.sleepAt = null;       // zaman damgası veya 'chapter'
     this.audio.addEventListener('ended', () => this.onEnded());
+    this.audio.addEventListener('timeupdate', () => { if (this.playing) this.syncReel(); });
     this.audio.addEventListener('loadedmetadata', () => {
-      if (this.loadedIdx >= 0 && isFinite(this.audio.duration)) this.durations.set(this.loadedIdx, this.audio.duration);
+      if (!this.reel && this.loadedIdx >= 0 && isFinite(this.audio.duration)) this.durations.set(this.loadedIdx, this.audio.duration);
     });
     this.finished = false;     // kitap sonuna gelindi (%100)
     this.pausedAt = null;      // akıllı geri sarma için
     this.lastTick = Date.now();
     this.ownPauses = 0;
-    this.audio.addEventListener('playing', () => { this.ownPauses = 0; });
+    this.audio.addEventListener('playing', () => { this.ownPauses = 0; if (this.loadedIdx >= 0) this.noteGap(); });
     this.audio.addEventListener('pause', () => {
       if (this.ownPauses > 0) { this.ownPauses--; return; }
       if (!this.audio.ended) this.systemPaused();
@@ -76,6 +80,7 @@ export class Player extends EventTarget {
   /** Çalmayı biz değil sistem durdurdu. */
   systemPaused() {
     if (!this.playing || this.engine?.id === 'system') return;
+    this.syncReel();
     this.playing = false; this.pausedAt = this.sysPausedAt = Date.now(); this.token++; this.waiting = false; this.audio.loop = false;
     this.interrupted = this.session?.state === 'interrupted' ? this.sysPausedAt : 0;
     this.emit('waiting', false);
@@ -163,7 +168,7 @@ export class Player extends EventTarget {
     this.pausedAt = null;
     this.token++;
     this.chapterToken = (this.chapterToken || 0) + 1;
-    this.revokeAll();
+    this.revokeAll(); this.dropReels();
     ch = Math.max(0, Math.min(ch, this.content.chapters.length - 1));
     const next = this.next?.key === `${this.book.id}|${ch}` ? this.next : null;
     this.next = null;
@@ -172,6 +177,7 @@ export class Player extends EventTarget {
     this.ch = ch;
     Object.assign(this, c);
     this.idx = chunkIndexForSentence(this.chunks, sent);
+    if (next?.reel && this.idx === 0) this.nextReel = { from: 0, job: next.reel };
     this.durations.clear();
     this.loadedIdx = -1;
     this.emit('chapter');
@@ -202,6 +208,7 @@ export class Player extends EventTarget {
       // Bu bölümün son sesleri üretilirken araya girme (Piper aynı anda tek iş yapar)
       while (this.next === next && this.inflight > 0) await sleep(100);
       if (this.next !== next) return;
+      if (this.canReel(0, c)) { next.reel = this.makeReel(0, c, ch); return; }
       const job = next.first = this.makeBlob(c, ch, 0);
       job.catch(() => { next.first = null; if (this.blobJobs.get(0) === job) this.blobJobs.delete(0); });
     }).catch(() => { if (this.next === next) this.next = null; });
@@ -222,7 +229,7 @@ export class Player extends EventTarget {
 
   /** Yeni stüdyo sesi indirildi: çalmayı bozmadan kullanıma al. */
   async refreshStudio() {
-    this.next = null;
+    this.next = this.nextReel = null;
     if (!this.book?.useStudio) return;
     if (this.studio) { const s = await loadStudio(this.book.id, this.ch, this.sentences); if (s && this.studio) this.studio.have = s.have; }
     else if (!this.playing) await this.applySettings(this.settings);
@@ -268,6 +275,71 @@ export class Player extends EventTarget {
     return blob;
   }
 
+  /* Kesintisiz ses: art arda gelen stüdyo parçaları tek dosya gibi çalınır (reel.js). Böylece ekran kilitliyken
+     her cümlede kaynak değişmez. Reel içinde ileri/geri sarılmaz; başka yere gitmek yeni reel kurar. */
+  canReel(i, c = this) { return !!c.studio?.have.has(i) && !c.chunks[i].scene; }
+
+  async makeReel(from, c = this, ch = this.ch) {
+    const id = this.book.id, items = [];
+    let sec = 0, end = from;
+    const quiet = (x) => x.scene || !/[\p{L}\p{N}]/u.test(x.text); // sahne arası, yalnızca noktalama
+    while (sec < REEL_SEC && end < c.chunks.length) {
+      const part = [];
+      for (; part.length < 16 && end < c.chunks.length && (this.canReel(end, c) || quiet(c.chunks[end])); end++) part.push(end);
+      if (!part.length) break;
+      const got = await Promise.all(part.map(async (i) => {
+        if (!this.canReel(i, c)) return { i, ms: c.chunks[i].pauseAfter || 300 };
+        const mp3 = await studioBlob(id, ch, i).then((b) => b.arrayBuffer()).then((b) => readMp3(new Uint8Array(b))).catch(() => null);
+        return mp3 && { i, mp3 };
+      }));
+      const bad = got.indexOf(null); // okunamayan parça: reel orada biter
+      for (const x of bad < 0 ? got : got.slice(0, bad)) { items.push(x); sec += x.mp3 ? x.mp3.sec : x.ms / 1000; }
+      if (bad >= 0) break;
+    }
+    const r = items[0]?.mp3 && joinMp3(items);
+    return r ? { from, last: Math.max(...r.starts.keys()), starts: r.starts, sec: r.sec, url: URL.createObjectURL(r.blob) } : null;
+  }
+
+  reelFrom(i) {
+    if (this.nextReel?.from !== i) { this.nextReel?.job.then((r) => r && URL.revokeObjectURL(r.url)).catch(() => {}); this.nextReel = { from: i, job: this.makeReel(i) }; }
+    return this.nextReel.job;
+  }
+
+  dropReels() {
+    if (this.reel) URL.revokeObjectURL(this.reel.url);
+    this.nextReel?.job.then((r) => r && URL.revokeObjectURL(r.url)).catch(() => {});
+    this.reel = this.nextReel = null;
+  }
+
+  /** Çalan reel'de hangi parçada olunduğunu bulur. */
+  syncReel() {
+    const r = this.reel;
+    if (!r || this.loadedIdx < 0) return;
+    const t = this.audio.currentTime + 0.03;
+    let i = this.idx;
+    while (i < r.last && t >= r.starts.get(i + 1)) i++;
+    while (i > r.from && t < r.starts.get(i)) i--;
+    if (i !== this.idx) {
+      this.idx = this.loadedIdx = i;
+      this.emit('chunk');
+      this.saveProgress();
+      this.pump();
+      if (i >= this.chunks.length - 4) this.prepareNext();
+    }
+    if (this.playing && this.audio.currentTime > 3 && r.last + 1 < this.chunks.length && this.canReel(r.last + 1)) this.reelFrom(r.last + 1); // sıradaki hazır beklesin
+  }
+
+  /** Çalan parçanın içindeki süre */
+  get chunkTime() { return this.loadedIdx < 0 ? 0 : Math.max(0, this.audio.currentTime - (this.reel?.starts.get(this.loadedIdx) || 0)); }
+
+  /** Beklenmedik durmaların kaydı (Settings'te görünür): sorunun yerini bulmak için */
+  noteGap() {
+    const gap = this.endedAt ? Date.now() - this.endedAt : 0, why = this.gapWhy;
+    this.endedAt = 0;
+    if (gap < 4000) return;
+    try { localStorage.setItem('gaps', JSON.stringify([{ at: Date.now() - gap, sec: Math.round(gap / 1000), why }, ...JSON.parse(localStorage.getItem('gaps') || '[]')].slice(0, 8))); } catch {}
+  }
+
   getUrl(i) {
     if (!this.urls.has(i)) {
       const p = this.ensureBlob(i).then((b) => URL.createObjectURL(b));
@@ -283,7 +355,7 @@ export class Player extends EventTarget {
     const ahead = this.engine.id === 'piper' ? 6 : 3;
     const tok = this.token;
     for (let j = this.idx; j < Math.min(this.chunks.length, this.idx + ahead) && this.inflight < conc; j++) {
-      if (this.urls.has(j)) continue;
+      if (this.urls.has(j) || this.canReel(j)) continue;
       this.inflight++;
       this.getUrl(j).catch(() => {}).finally(() => { this.inflight = Math.max(0, this.inflight - 1); if (tok === this.token) this.pump(); });
     }
@@ -359,6 +431,7 @@ export class Player extends EventTarget {
   }
 
   pause() {
+    this.syncReel(); this.endedAt = 0;
     if (this.playing) this.pausedAt = Date.now();
     this.sysPausedAt = this.interrupted = 0;
     this.playing = false;
@@ -378,6 +451,7 @@ export class Player extends EventTarget {
     if (this.playing) this.pause();
     this.sysPausedAt = this.interrupted = 0;
     this.audio.removeAttribute('src');
+    this.dropReels();
     this.loadedIdx = -1;
   }
 
@@ -397,6 +471,7 @@ export class Player extends EventTarget {
     this.waiting = true;
     this.emit('waiting', true);
     this.loadedIdx = -1;
+    this.dropReel();
     this.audio.loop = true;
     this.audio.src = this.silenceUrl;
     this.audio.play().catch(() => {});
@@ -409,7 +484,11 @@ export class Player extends EventTarget {
     this.saveProgress();
     this.pump();
     if (this.idx >= this.chunks.length - 4) this.prepareNext();
-    const urlP = this.getUrl(this.idx);
+    const at = this.idx;
+    let reel = null;
+    const urlP = !this.canReel(at) || retry === 'single' ? this.getUrl(at)
+      : this.reelFrom(at).then((r) => { reel = r; return r ? r.url : this.getUrl(at); });
+    urlP.catch(() => {});
     let url = await Promise.race([urlP.catch(() => null), sleep(120).then(() => undefined)]);
     if (url === undefined) {
       this.holdSilence();
@@ -424,6 +503,8 @@ export class Player extends EventTarget {
       this.emit('error', err?.message || 'Could not generate audio');
       return;
     }
+    this.dropReel();
+    if (reel) { this.reel = reel; this.nextReel = null; for (const [i, s] of reel.starts) this.durations.set(i, (reel.starts.get(i + 1) ?? reel.sec) - s); }
     this.loadedIdx = this.idx;
     this.audio.src = url;
     const c = this.chunks[this.idx];
@@ -433,7 +514,7 @@ export class Player extends EventTarget {
     try { await this.audio.play(); } catch (e) {
       if (tok !== this.token) return;
       // Uzun aradan sonra hazır ses adresi geçersiz kalmış olabilir: bir kez yeniden hazırla
-      if (e?.name === 'NotSupportedError' && !retry) { this.urls.delete(this.idx); this.playCurrent(true); return; }
+      if (e?.name === 'NotSupportedError' && retry !== 'single') { this.urls.delete(this.idx); this.dropReels(); this.playCurrent(retry || !reel ? 'single' : true); return; }
       this.playFailed(e);
     }
   }
@@ -441,10 +522,14 @@ export class Player extends EventTarget {
   onEnded() {
     if (!this.playing || this.waiting) return;
     if (this.loadedIdx !== this.idx) return;
+    if (this.reel) { this.syncReel(); if (this.audio.currentTime > this.reel.sec - 3) this.idx = this.reel.last; }
     if (this.checkSleep()) return;
+    this.endedAt = Date.now(); this.gapWhy = document.visibilityState === 'hidden' ? 'background' : 'open';
     this.idx++;
     this.playCurrent();
   }
+
+  dropReel() { if (this.reel) { URL.revokeObjectURL(this.reel.url); this.reel = null; } }
 
   async playSystem() {
     const tok = ++this.token;
@@ -496,8 +581,8 @@ export class Player extends EventTarget {
     if (this.settings.smartRewind === false || gap < 60000) return;
     let sec = gap > 3600000 ? 30 : gap > 600000 ? 15 : 5;
     if (this.loadedIdx === this.idx && this.engine.id !== 'system') {
-      if (this.audio.currentTime > sec) { this.audio.currentTime -= sec; return; }
-      sec -= this.audio.currentTime;
+      if (!this.reel && this.audio.currentTime > sec) { this.audio.currentTime -= sec; return; }
+      sec -= this.chunkTime;
     }
     let i = this.idx;
     while (i > 0 && sec > 0) { i--; sec -= this.dur(i); }
@@ -533,10 +618,10 @@ export class Player extends EventTarget {
     if (wasPlaying) this.pause();
     let i = this.idx;
     if (sec < 0) {
-      let acc = this.loadedIdx === i ? this.audio.currentTime : 0;
+      let acc = this.loadedIdx === i ? this.chunkTime : 0;
       while (i > 0 && acc < -sec) { i--; acc += this.dur(i); }
     } else {
-      let acc = this.loadedIdx === i ? this.dur(i) - this.audio.currentTime : this.dur(i);
+      let acc = this.loadedIdx === i ? this.dur(i) - this.chunkTime : this.dur(i);
       while (i < this.chunks.length - 1 && acc < sec) { i++; acc += this.dur(i); }
       if (acc < sec && i === this.chunks.length - 1) i++;
     }
